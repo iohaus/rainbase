@@ -27,9 +27,11 @@ export interface GitCommandOptions {
   readonly allowNetwork?: boolean;
 }
 
-function BuildGitEnvironment(extra: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+export const GIT_SEARCH_PATH = "/usr/bin:/bin:/usr/local/bin";
+
+export function BuildGitEnvironment(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
   return {
-    PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+    PATH: GIT_SEARCH_PATH,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",

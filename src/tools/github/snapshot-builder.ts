@@ -12,6 +12,7 @@ import {
   type SnapshotId,
   type SourceSnapshot,
 } from "../../state/index.ts";
+import { BuildGitEnvironment } from "../git/index.ts";
 
 const FULL_COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 const GIT_TIMEOUT_MS = 10_000;
@@ -31,6 +32,7 @@ function RunGit(repoDir: string, args: readonly string[]): Result<string> {
   try {
     const output = execFileSync("git", args, {
       cwd: repoDir,
+      env: BuildGitEnvironment(),
       encoding: "utf8",
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER_BYTES,

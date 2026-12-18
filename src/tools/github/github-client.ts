@@ -84,6 +84,14 @@ export interface GitHubPullRequestSummary {
   readonly baseSha: string;
 }
 
+export function StripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charAt(end - 1) === "/") {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function ClassifyHttpError(status: number, url: string): Result<never> {
   if (status === 401 || status === 403) {
     return Err(
@@ -116,7 +124,7 @@ export class GitHubClient {
   private readonly fetchFn: FetchLike;
 
   constructor(options: GitHubClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? DEFAULT_GITHUB_API_URL).replace(/\/+$/, "");
+    this.baseUrl = StripTrailingSlashes(options.baseUrl ?? DEFAULT_GITHUB_API_URL);
     this.token = options.token;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchFn = options.fetchFn ?? fetch;

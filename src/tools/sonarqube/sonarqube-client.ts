@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Err, MakeError, Ok, SHA256Hex, type Digest, type Result } from "../../state/index.ts";
-import type { FetchLike } from "../github/github-client.ts";
+import { StripTrailingSlashes, type FetchLike } from "../github/github-client.ts";
 
 const DEFAULT_SONARQUBE_URL = "https://sonarcloud.io";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -192,7 +192,7 @@ export class SonarQubeClient {
   private readonly fetchFn: FetchLike;
 
   constructor(options: SonarQubeClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? DEFAULT_SONARQUBE_URL).replace(/\/+$/, "");
+    this.baseUrl = StripTrailingSlashes(options.baseUrl ?? DEFAULT_SONARQUBE_URL);
     this.token = options.token;
     this.organization = options.organization;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
