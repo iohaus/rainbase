@@ -99,7 +99,7 @@ describe("Mission recovery after a process stop", () => {
     expect(mission.tasks[T1]?.status).toBe("committed");
     expect(mission.attempts["a2"]?.status).toBe("interrupted");
     expect(mission.tasks[T2]?.fenceCounter).toBe(2);
-    expect(mission.events.at(-1)?.kind).toBe("mission_recovered");
+    expect(mission.events.slice(-2).map((event) => event.kind)).toEqual(["mission_recovered", "recovery_limitations"]);
     expect(ValidateMissionConsistency(mission)).toEqual([]);
 
     const schedule = Must(after.coordinator.PlanSchedule(RECOVERY_MISSION_ID));
@@ -237,6 +237,39 @@ describe("Mission recovery after a process stop", () => {
     );
     try {
       expect(host.recoveryReports.map((report) => [report.missionId, report.decisions.retryableTaskIds])).toEqual([[RECOVERY_MISSION_ID, ["t2"]]]);
+      expect(host.recoveryReports[0]).toMatchObject({ operationsReconciled: false, omegaInspected: false });
+      const limitations = Must(host.coordinator.InspectMission(RECOVERY_MISSION_ID)).events.filter((event) => event.kind === "recovery_limitations");
+      expect(limitations.map((event) => event.details)).toEqual([expect.objectContaining({ operationsReconciled: false, omegaInspected: false })]);
+    } finally {
+      await host.Close();
+    }
+  });
+
+  it("reconciles operations and Omega runs during host start-up when the host is given both", async () => {
+    const dataDir = DataDir();
+    CrashedMidRun(dataDir);
+    const cancelled: string[] = [];
+    const omega: OmegaRecoveryControl = {
+      ListUnfinishedRuns: () =>
+        Promise.resolve(Ok([{ omegaRunId: "run-a2", status: "running", checkpointCount: 0, metadata: { missionId: RECOVERY_MISSION_ID, attemptId: "a2" } }])),
+      CancelForRecovery: (runId) => {
+        cancelled.push(runId);
+        return Promise.resolve(Ok(null));
+      },
+    };
+    const operations = { ReconcileOperations: () => Promise.resolve(Ok([])) };
+    const host = Must(
+      await RainbaseHost.Start({
+        dataDir,
+        authToken: "test-token",
+        clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host-full")),
+        recovery: { operations, omega },
+      }),
+    );
+    try {
+      expect(host.recoveryReports[0]).toMatchObject({ operationsReconciled: true, omegaInspected: true });
+      expect(cancelled).toEqual(["run-a2"]);
+      expect(Must(host.coordinator.InspectMission(RECOVERY_MISSION_ID)).events.some((event) => event.kind === "recovery_limitations")).toBe(false);
     } finally {
       await host.Close();
     }

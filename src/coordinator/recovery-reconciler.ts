@@ -50,6 +50,8 @@ export interface MissionRecoveryReport {
   readonly unblockedTaskIds: readonly string[];
   readonly stillBlockedTaskIds: readonly string[];
   readonly omegaRuns: readonly OmegaRunDecision[];
+  readonly operationsReconciled: boolean;
+  readonly omegaInspected: boolean;
 }
 
 export interface RecoveryReconcilerDependencies {
@@ -152,7 +154,29 @@ export class RecoveryReconciler {
     if (!omegaRuns.ok) {
       return omegaRuns;
     }
-    return Ok({ missionId, decisions, operations, unblockedTaskIds: unblocked, stillBlockedTaskIds: stillBlocked, omegaRuns: omegaRuns.value });
+    const operationsReconciled = this.deps.operations !== undefined;
+    const omegaInspected = this.deps.omega !== undefined;
+    if (!operationsReconciled || !omegaInspected) {
+      const limitation = this.deps.coordinator.RecordAuditEvent(missionId, this.deps.actor, "recovery_limitations", null, null, {
+        operationsReconciled,
+        omegaInspected,
+        unresolvedOperationIds: decisions.unresolvedOperationIds,
+        note: "Recovery ran without every reconciler; skipped stores were not inspected and their state is unknown, not empty",
+      });
+      if (!limitation.ok) {
+        return limitation;
+      }
+    }
+    return Ok({
+      missionId,
+      decisions,
+      operations,
+      unblockedTaskIds: unblocked,
+      stillBlockedTaskIds: stillBlocked,
+      omegaRuns: omegaRuns.value,
+      operationsReconciled,
+      omegaInspected,
+    });
   }
 
   private async ReconcileOmegaRuns(missionId: MissionId): Promise<Result<readonly OmegaRunDecision[]>> {

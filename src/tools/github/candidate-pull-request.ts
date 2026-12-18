@@ -443,6 +443,7 @@ export function CandidatePullRequestTools(
     capability: "create_pull_request",
     externalSystem: "github",
     mutatesExternalState: true,
+    reappliesSafely: true,
     requiresApproval: false,
     timeoutMs: REMOTE_TIMEOUT_MS * 3,
     Authorize: (mission: Mission, args: CanonicalValue, actor: Actor) => {
@@ -470,6 +471,7 @@ export function CandidatePullRequestTools(
     capability: "create_pull_request",
     externalSystem: "github",
     mutatesExternalState: true,
+    reappliesSafely: true,
     requiresApproval: false,
     Authorize: (mission: Mission, args: CanonicalValue, actor: Actor) => AuthorizeBranchArgs(mission, args, actor, PUBLISHABLE_STATUSES),
     Reconcile: async (args: CanonicalValue) => {
@@ -492,6 +494,7 @@ export function CandidatePullRequestTools(
     capability: "create_pull_request",
     externalSystem: "github",
     mutatesExternalState: true,
+    reappliesSafely: true,
     requiresApproval: false,
     Authorize: (mission: Mission, args: CanonicalValue, actor: Actor) => AuthorizeBranchArgs(mission, args, actor, PROMOTABLE_STATUSES),
     Reconcile: async (args: CanonicalValue) => {

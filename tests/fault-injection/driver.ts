@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AsOperationId, AsProcessIncarnationId, CreateSystemMonotonicClock, SHA256Hex } from "../../src/state/index.ts";
+import { AsOperationId, AsProcessIncarnationId, Canonicalize, ComputeOperationKey, CreateSystemMonotonicClock, SHA256Hex } from "../../src/state/index.ts";
 import {
   COORDINATOR_ACTOR,
   CommitOutput,
@@ -60,10 +60,14 @@ async function Main(): Promise<void> {
     case "mid_external_call":
     case "after_external_write_before_receipt": {
       const key = SHA256Hex("remote write for t2");
+      const args = { idempotencyKey: key };
+      const taskKey = Must(coordinator.InspectMission(RECOVERY_MISSION_ID)).tasks[T2]?.taskKey;
+      if (taskKey === undefined) throw new Error("missing task key");
+      const operationKey = Must(ComputeOperationKey({ missionId: RECOVERY_MISSION_ID, taskId: T2, taskKey, operationKind: "remote_write@1", canonicalRequest: args }));
       Must(
         coordinator.BeginExternalOperation(
           RECOVERY_MISSION_ID,
-          { operationId: AsOperationId("op-t2"), operationKey: key, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, requestArgs: { idempotencyKey: key } },
+          { operationId: AsOperationId("op-t2"), operationKey, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: SHA256Hex(Must(Canonicalize(args))), idempotencyKey: operationKey, requestArgs: args },
           COORDINATOR_ACTOR,
         ),
       );

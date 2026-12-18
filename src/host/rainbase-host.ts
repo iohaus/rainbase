@@ -4,7 +4,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, resolve } from "node:path";
 import { ArtifactStore } from "../artifacts/artifact-store.ts";
 import { MissionCoordinator } from "../coordinator/mission-coordinator.ts";
-import { RecoveryReconciler, type MissionRecoveryReport } from "../coordinator/recovery-reconciler.ts";
+import {
+  RecoveryReconciler,
+  type MissionRecoveryReport,
+  type OmegaRecoveryControl,
+  type OperationReconciler,
+} from "../coordinator/recovery-reconciler.ts";
 import { RunLogProjector } from "../events/run-log-projector.ts";
 import { BackupScheduler, StateBackup, type BackupRun } from "../persistence/backup/state-backup.ts";
 import { MissionLedger } from "../persistence/ledger/mission-ledger.ts";
@@ -40,6 +45,12 @@ export interface RainbaseHostConfig {
   readonly authToken: string;
   readonly clock?: Clock;
   readonly backup?: HostBackupConfig;
+  readonly recovery?: HostRecoveryConfig;
+}
+
+export interface HostRecoveryConfig {
+  readonly operations?: OperationReconciler;
+  readonly omega?: OmegaRecoveryControl;
 }
 
 export interface HostBackupConfig {
@@ -142,7 +153,12 @@ export class RainbaseHost {
         : { ledger: ledgerResult.value, artifacts: artifactStore, clock, runLog },
     );
 
-    const recovery = await new RecoveryReconciler({ coordinator, actor: RECOVERY_ACTOR }).RecoverAll();
+    const recovery = await new RecoveryReconciler({
+      coordinator,
+      actor: RECOVERY_ACTOR,
+      ...(config.recovery?.operations !== undefined ? { operations: config.recovery.operations } : {}),
+      ...(config.recovery?.omega !== undefined ? { omega: config.recovery.omega } : {}),
+    }).RecoverAll();
     if (!recovery.ok) {
       ledgerResult.value.Close();
       lockResult.value.Release();

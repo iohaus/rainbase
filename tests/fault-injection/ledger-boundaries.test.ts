@@ -89,12 +89,14 @@ interface ExternalSystem {
   readonly url: string;
   readonly writes: Set<string>;
   writeCount: number;
+  requestCount: number;
 }
 
 async function StartExternalSystem(scope: TestScope): Promise<ExternalSystem> {
-  const system: ExternalSystem = { url: "", writes: new Set(), writeCount: 0 };
+  const system: ExternalSystem = { url: "", writes: new Set(), writeCount: 0, requestCount: 0 };
   const server: Server = createServer((request, response) => {
     if (request.url === "/write") {
+      system.requestCount += 1;
       const key = String(request.headers["idempotency-key"] ?? "");
       if (!system.writes.has(key)) {
         system.writes.add(key);
@@ -143,7 +145,13 @@ function RemoteWriteGateway(stores: Stores, system: ExternalSystem): ToolGateway
             : { status: "failed", note: "Remote system has no such write" },
         );
       },
-      Execute: () => Promise.resolve({ status: "failed", reason: "not used", retrySafe: true }),
+      async Execute(args: CanonicalValue) {
+        const key = IdempotencyKeyOf(args) ?? "";
+        const response = await fetch(`${system.url}/write`, { method: "POST", headers: { "idempotency-key": key } });
+        return response.ok
+          ? { status: "succeeded", output: { written: key }, receiptDigest: SHA256Hex(`write:${key}`) }
+          : { status: "failed", reason: `remote returned ${String(response.status)}`, retrySafe: false };
+      },
     }),
   );
   return gateway;
@@ -243,6 +251,35 @@ describe.concurrent("Crash at each ledger and artifact commit boundary", () => {
         expect(applied).toBe(true);
       }
       ExpectSafeState(later);
+
+      const gateway = RemoteWriteGateway(later, system);
+      const retryAttempt = StartAttempt(later.coordinator, T2, "a3", "w1");
+      gateway.SetTaskPolicy(RECOVERY_MISSION_ID, T2, {
+        allowedCapabilities: ["create_pull_request"],
+        allowedReadPaths: [],
+        allowedWritePaths: [],
+        allowedNetworkOrigins: [],
+        maxToolCalls: 5,
+        workspaceRoot: dataDir,
+      });
+      const requestsBeforeRetry = system.requestCount;
+      const retried = await gateway.Invoke({
+        missionId: RECOVERY_MISSION_ID,
+        taskId: T2,
+        attemptId: retryAttempt,
+        actor: COORDINATOR_ACTOR,
+        toolName: "remote_write",
+        args: { idempotencyKey: SHA256Hex("remote write for t2") },
+      });
+      if (applied) {
+        expect(!retried.ok && retried.error.code).toBe("OPERATION_ALREADY_APPLIED");
+        expect(system.requestCount).toBe(requestsBeforeRetry);
+      } else {
+        expect(retried.ok).toBe(true);
+        expect(system.requestCount).toBeGreaterThan(requestsBeforeRetry);
+      }
+      expect(system.writes.size).toBe(1);
+      expect(system.writeCount).toBe(1);
     });
   }
 

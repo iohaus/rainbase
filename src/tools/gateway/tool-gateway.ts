@@ -68,6 +68,7 @@ export interface ToolRegistration<TOutput = unknown> {
   readonly capability: ToolCapability;
   readonly externalSystem: string;
   readonly mutatesExternalState: boolean;
+  readonly reappliesSafely?: boolean;
   readonly requiresApproval: boolean;
   readonly approvalActionKind?: string;
   readonly timeoutMs?: number;
@@ -306,6 +307,20 @@ export class ToolGateway {
       return this.AuditDenial(request, opKeyResult.error);
     }
     const operationKey = opKeyResult.value;
+    if (tool.mutatesExternalState && tool.reappliesSafely !== true) {
+      const applied = Object.values(mission.externalOperations).find(
+        (operation) => operation.operationKey === operationKey && (operation.status === "reconciled" || operation.status === "completed"),
+      );
+      if (applied !== undefined) {
+        return this.AuditDenial(
+          request,
+          MakeError("domain_outcome", "OPERATION_ALREADY_APPLIED", `Tool ${tool.name} already applied this exact request`, {
+            operationId: applied.operationId,
+            receiptDigest: applied.receiptDigest,
+          }),
+        );
+      }
+    }
     const operationId = AsOperationId(`op-${randomUUID()}`);
 
     const begun = this.coordinator.BeginExternalOperation(
