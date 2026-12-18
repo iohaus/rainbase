@@ -1,0 +1,356 @@
+import type { ArtifactStore } from "../artifacts/artifact-store.ts";
+import type { RunLogProjector } from "../events/run-log-projector.ts";
+import type { MissionLedger, MissionSummary } from "../persistence/ledger/mission-ledger.ts";
+import { SelectNextSchedulableAssignments, type ScheduledAssignment } from "../scheduler/task-scheduler.ts";
+import {
+  ActivePolicy,
+  AddSupportingTasks,
+  ApplyMissionRevision,
+  BeginTaskAttempt,
+  CancelMission,
+  ClearMissionBlock,
+  ClearTaskBlock,
+  CommitTaskOutcome,
+  ContinueMission,
+  Err,
+  ExtendTaskLease,
+  FailMission,
+  FinalizeArtifact,
+  FinalizeMission,
+  ForkSuccessorMission,
+  HaltMissionBlocked,
+  InitializeMission,
+  LaunchMission,
+  MakeError,
+  MarkMissionWaiting,
+  MarkTaskReady,
+  Ok,
+  OpenApprovalRequest,
+  ReclaimExpiredLease,
+  RecordElapsedTime,
+  RecordHumanDecision,
+  RecordStagedArtifact,
+  RecoverMissionSession,
+  RejectTaskAttempt,
+  ResumeFromWaiting,
+  RevokeHumanDecision,
+  SetFinalReport,
+  SuspendMission,
+  VerifyAttemptOutput,
+  type Actor,
+  type ApplyRevisionInput,
+  type ApprovalId,
+  type ApprovalRequest,
+  type ApprovalRevocationId,
+  type ArtifactId,
+  type AttemptId,
+  type BeginAttemptInput,
+  type Clock,
+  type Digest,
+  type InitializeMissionInput,
+  type Mission,
+  type MissionChange,
+  type MissionEvent,
+  type MissionId,
+  type RecordDecisionInput,
+  type Result,
+  type SpecId,
+  type TaskDefinition,
+  type TaskId,
+  type WaitDependency,
+} from "../state/index.ts";
+
+export interface CoordinatorDependencies {
+  readonly ledger: MissionLedger;
+  readonly artifacts: ArtifactStore;
+  readonly clock: Clock;
+  readonly runLog?: RunLogProjector;
+}
+
+export class MissionCoordinator {
+  private readonly ledger: MissionLedger;
+  private readonly artifacts: ArtifactStore;
+  private readonly clock: Clock;
+  private readonly runLog: RunLogProjector | undefined;
+
+  constructor(deps: CoordinatorDependencies) {
+    this.ledger = deps.ledger;
+    this.artifacts = deps.artifacts;
+    this.clock = deps.clock;
+    this.runLog = deps.runLog;
+  }
+
+  private CommitAndProject(result: Result<MissionChange>): Result<MissionChange> {
+    if (!result.ok) {
+      return result;
+    }
+    const committed = this.ledger.CommitChange(result.value.mission, result.value.event);
+    if (!committed.ok) {
+      return committed;
+    }
+    this.runLog?.Append(result.value.event);
+    return result;
+  }
+
+  private RunOnMission(
+    missionId: MissionId,
+    fn: (mission: Mission) => Result<MissionChange>,
+  ): Result<MissionChange> {
+    const loaded = this.ledger.LoadMission(missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    return this.CommitAndProject(fn(loaded.value));
+  }
+
+  CreateMission(input: InitializeMissionInput, actor: Actor): Result<MissionChange> {
+    return this.CommitAndProject(InitializeMission(input, actor, this.clock.Read()));
+  }
+
+  ForkSuccessorMission(
+    predecessorMissionId: MissionId,
+    input: Omit<InitializeMissionInput, "predecessor">,
+    basis: string,
+    actor: Actor,
+  ): Result<MissionChange> {
+    const pred = this.ledger.LoadMission(predecessorMissionId);
+    if (!pred.ok) {
+      return pred;
+    }
+    return this.CommitAndProject(ForkSuccessorMission(pred.value, input, basis, actor, this.clock.Read()));
+  }
+
+  InspectMission(missionId: MissionId): Result<Mission> {
+    return this.ledger.LoadMission(missionId);
+  }
+
+  ListMissions(limit = 100, offset = 0): Result<readonly MissionSummary[]> {
+    return this.ledger.ListMissions(limit, offset);
+  }
+
+  ListEvents(missionId: MissionId, limit = 200, offset = 0): Result<readonly MissionEvent[]> {
+    return this.ledger.ListEvents(missionId, limit, offset);
+  }
+
+  LaunchMission(missionId: MissionId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => LaunchMission(m, actor, this.clock.Read()));
+  }
+
+  SuspendMission(missionId: MissionId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => SuspendMission(m, reason, actor, this.clock.Read()));
+  }
+
+  ContinueMission(missionId: MissionId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ContinueMission(m, actor, this.clock.Read()));
+  }
+
+  HaltMissionBlocked(missionId: MissionId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => HaltMissionBlocked(m, reason, actor, this.clock.Read()));
+  }
+
+  ClearMissionBlock(missionId: MissionId, resolutionBasis: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ClearMissionBlock(m, resolutionBasis, actor, this.clock.Read()));
+  }
+
+  MarkMissionWaiting(missionId: MissionId, dependency: WaitDependency, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => MarkMissionWaiting(m, dependency, actor, this.clock.Read()));
+  }
+
+  ResumeFromWaiting(missionId: MissionId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ResumeFromWaiting(m, reason, actor, this.clock.Read()));
+  }
+
+  CancelMission(missionId: MissionId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => CancelMission(m, reason, actor, this.clock.Read()));
+  }
+
+  FailMission(missionId: MissionId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => FailMission(m, reason, actor, this.clock.Read()));
+  }
+
+  FinalizeMission(missionId: MissionId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => FinalizeMission(m, actor, this.clock.Read()));
+  }
+
+  RecordElapsedTime(missionId: MissionId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordElapsedTime(m, actor, this.clock.Read()));
+  }
+
+  RecoverMissionSession(missionId: MissionId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecoverMissionSession(m, actor, this.clock.Read()));
+  }
+
+  AddSupportingTasks(missionId: MissionId, tasks: readonly TaskDefinition[], actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => AddSupportingTasks(m, tasks, actor, this.clock.Read()));
+  }
+
+  MarkTaskReady(missionId: MissionId, taskId: TaskId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => MarkTaskReady(m, taskId, actor, this.clock.Read()));
+  }
+
+  ClearTaskBlock(missionId: MissionId, taskId: TaskId, resolutionBasis: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ClearTaskBlock(m, taskId, resolutionBasis, actor, this.clock.Read()));
+  }
+
+  BeginTaskAttempt(missionId: MissionId, input: BeginAttemptInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => BeginTaskAttempt(m, input, actor, this.clock.Read()));
+  }
+
+  ExtendTaskLease(
+    missionId: MissionId,
+    taskId: TaskId,
+    attemptId: AttemptId,
+    extensionMs: number,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ExtendTaskLease(m, taskId, attemptId, extensionMs, actor, this.clock.Read()));
+  }
+
+  ReclaimExpiredLease(missionId: MissionId, taskId: TaskId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ReclaimExpiredLease(m, taskId, actor, this.clock.Read()));
+  }
+
+  PublishAndFinalizeArtifact(
+    missionId: MissionId,
+    artifactId: ArtifactId,
+    attemptId: AttemptId,
+    bytes: Uint8Array,
+    mediaType: string,
+    actor: Actor,
+    specRevision?: SpecId | null,
+  ): Result<MissionChange> {
+    const loaded = this.ledger.LoadMission(missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const policy = ActivePolicy(loaded.value);
+    if (policy === undefined) {
+      return Err(MakeError("invariant_violation", "MISSING_POLICY", "Active policy is missing"));
+    }
+
+    const published = this.artifacts.Publish(bytes, mediaType, {
+      maxArtifactBytes: policy.maxArtifactBytes,
+      allowedMediaTypes: policy.allowedMediaTypes,
+    });
+    if (!published.ok) {
+      return published;
+    }
+
+    const staged = this.CommitAndProject(
+      RecordStagedArtifact(
+        loaded.value,
+        {
+          artifactId,
+          attemptId,
+          digest: published.value.digest,
+          mediaType,
+          sizeBytes: published.value.sizeBytes,
+          specRevision: specRevision ?? null,
+        },
+        actor,
+        this.clock.Read(),
+      ),
+    );
+    if (!staged.ok) {
+      return staged;
+    }
+
+    const verified = this.artifacts.Verify(published.value.digest);
+    if (!verified.ok) {
+      return verified;
+    }
+
+    return this.CommitAndProject(
+      FinalizeArtifact(
+        staged.value.mission,
+        artifactId,
+        published.value.digest,
+        actor,
+        this.clock.Read(),
+        staged.value.event.eventId,
+      ),
+    );
+  }
+
+  VerifyAttemptOutput(
+    missionId: MissionId,
+    taskId: TaskId,
+    attemptId: AttemptId,
+    artifactId: ArtifactId,
+    acceptancePassed: boolean,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) =>
+      VerifyAttemptOutput(m, taskId, attemptId, artifactId, acceptancePassed, actor, this.clock.Read()),
+    );
+  }
+
+  CommitTaskOutcome(
+    missionId: MissionId,
+    taskId: TaskId,
+    attemptId: AttemptId,
+    artifactId: ArtifactId,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) =>
+      CommitTaskOutcome(m, taskId, attemptId, artifactId, actor, this.clock.Read()),
+    );
+  }
+
+  RejectTaskAttempt(
+    missionId: MissionId,
+    taskId: TaskId,
+    attemptId: AttemptId,
+    reason: string,
+    permanentFailure: boolean,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) =>
+      RejectTaskAttempt(m, taskId, attemptId, reason, permanentFailure, actor, this.clock.Read()),
+    );
+  }
+
+  SetFinalReport(missionId: MissionId, artifactId: ArtifactId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => SetFinalReport(m, artifactId, actor, this.clock.Read()));
+  }
+
+  OpenApprovalRequest(missionId: MissionId, request: ApprovalRequest, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => OpenApprovalRequest(m, request, actor, this.clock.Read()));
+  }
+
+  RecordHumanDecision(missionId: MissionId, input: RecordDecisionInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordHumanDecision(m, input, actor, this.clock.Read()));
+  }
+
+  RevokeHumanDecision(
+    missionId: MissionId,
+    revocationId: ApprovalRevocationId,
+    approvalId: ApprovalId,
+    reason: string,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) =>
+      RevokeHumanDecision(m, revocationId, approvalId, reason, actor, this.clock.Read()),
+    );
+  }
+
+  ApplyMissionRevision(missionId: MissionId, input: ApplyRevisionInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ApplyMissionRevision(m, input, actor, this.clock.Read()));
+  }
+
+  VerifyArtifact(digest: Digest): Result<boolean> {
+    return this.artifacts.Verify(digest);
+  }
+
+  ReadArtifactBytes(digest: Digest): Result<Uint8Array> {
+    return this.artifacts.Read(digest);
+  }
+
+  PlanSchedule(missionId: MissionId): Result<readonly ScheduledAssignment[]> {
+    const loaded = this.ledger.LoadMission(missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    return Ok(SelectNextSchedulableAssignments(loaded.value));
+  }
+}
