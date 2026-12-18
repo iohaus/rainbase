@@ -60,6 +60,27 @@ const SonarAnalysesResponseSchema = z.object({
   analyses: z.array(SonarAnalysisSchema),
 });
 
+const SonarCeTaskResponseSchema = z.object({
+  task: z.object({
+    id: z.string().min(1),
+    status: z.enum(["PENDING", "IN_PROGRESS", "SUCCESS", "FAILED", "CANCELED"]),
+    analysisId: z.string().min(1).optional(),
+    componentKey: z.string().min(1).optional(),
+    branch: z.string().optional(),
+    pullRequest: z.string().optional(),
+    errorMessage: z.string().optional(),
+  }),
+});
+
+const SonarSettingsValuesResponseSchema = z.object({
+  settings: z.array(
+    z.object({
+      key: z.string(),
+      value: z.string().optional(),
+    }),
+  ),
+});
+
 export interface SonarIssue {
   readonly key: string;
   readonly rule: string;
@@ -110,6 +131,29 @@ export interface SonarAnalysesResult {
   readonly projectKey: string;
   readonly branch: string | null;
   readonly analyses: readonly SonarAnalysisRecord[];
+  readonly queriedAtUtc: string;
+  readonly rawJson: string;
+  readonly rawDigest: Digest;
+}
+
+export type SonarCeTaskStatus = "PENDING" | "IN_PROGRESS" | "SUCCESS" | "FAILED" | "CANCELED";
+
+export interface SonarCeTaskResult {
+  readonly taskId: string;
+  readonly status: SonarCeTaskStatus;
+  readonly analysisId: string | null;
+  readonly componentKey: string | null;
+  readonly branch: string | null;
+  readonly pullRequest: string | null;
+  readonly errorMessage: string | null;
+  readonly queriedAtUtc: string;
+  readonly rawJson: string;
+  readonly rawDigest: Digest;
+}
+
+export interface SonarAnalysisModeResult {
+  readonly projectKey: string;
+  readonly automaticAnalysisEnabled: boolean;
   readonly queriedAtUtc: string;
   readonly rawJson: string;
   readonly rawDigest: Digest;
@@ -351,6 +395,58 @@ export class SonarQubeClient {
         projectVersion: a.projectVersion ?? null,
         revision: a.revision ?? null,
       })),
+      queriedAtUtc: new Date().toISOString(),
+      rawJson: fetched.value.rawJson,
+      rawDigest: fetched.value.rawDigest,
+    });
+  }
+
+  async GetComputeEngineTask(ceTaskId: string): Promise<Result<SonarCeTaskResult>> {
+    const params = new URLSearchParams({ id: ceTaskId });
+    const fetched = await this.FetchRawJson(`/api/ce/task?${params.toString()}`);
+    if (!fetched.ok) {
+      return fetched;
+    }
+    const parsed = SonarCeTaskResponseSchema.safeParse(fetched.value.json);
+    if (!parsed.success) {
+      return Err(
+        MakeError("integrity_failure", "SONARQUBE_SCHEMA_MISMATCH", "SonarQube CE task response failed validation"),
+      );
+    }
+    return Ok({
+      taskId: parsed.data.task.id,
+      status: parsed.data.task.status,
+      analysisId: parsed.data.task.analysisId ?? null,
+      componentKey: parsed.data.task.componentKey ?? null,
+      branch: parsed.data.task.branch ?? null,
+      pullRequest: parsed.data.task.pullRequest ?? null,
+      errorMessage: parsed.data.task.errorMessage ?? null,
+      queriedAtUtc: new Date().toISOString(),
+      rawJson: fetched.value.rawJson,
+      rawDigest: fetched.value.rawDigest,
+    });
+  }
+
+  async GetAnalysisMode(projectKey: string): Promise<Result<SonarAnalysisModeResult>> {
+    const params = new URLSearchParams({
+      component: projectKey,
+      keys: "sonar.autoscan.enabled",
+    });
+    const fetched = await this.FetchRawJson(`/api/settings/values?${params.toString()}`);
+    if (!fetched.ok) {
+      return fetched;
+    }
+    const parsed = SonarSettingsValuesResponseSchema.safeParse(fetched.value.json);
+    if (!parsed.success) {
+      return Err(
+        MakeError("integrity_failure", "SONARQUBE_SCHEMA_MISMATCH", "SonarQube settings response failed validation"),
+      );
+    }
+    const autoScanSetting = parsed.data.settings.find((entry) => entry.key === "sonar.autoscan.enabled");
+    const automaticAnalysisEnabled = autoScanSetting?.value?.toLowerCase() === "true";
+    return Ok({
+      projectKey,
+      automaticAnalysisEnabled,
       queriedAtUtc: new Date().toISOString(),
       rawJson: fetched.value.rawJson,
       rawDigest: fetched.value.rawDigest,

@@ -216,4 +216,28 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_mission_seq ON events(mission_id, sequence);
+
+CREATE TABLE IF NOT EXISTS trace_nodes (
+  node_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(mission_id),
+  kind TEXT NOT NULL,
+  snapshot_id TEXT,
+  spec_revision_id TEXT,
+  payload_json TEXT NOT NULL,
+  PRIMARY KEY (mission_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS trace_links (
+  link_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(mission_id),
+  kind TEXT NOT NULL,
+  from_node_id TEXT NOT NULL,
+  to_node_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  stale_reason TEXT,
+  payload_json TEXT NOT NULL,
+  PRIMARY KEY (mission_id, link_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trace_links_mission_status ON trace_links(mission_id, status);
 `;

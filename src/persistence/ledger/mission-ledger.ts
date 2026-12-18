@@ -33,6 +33,9 @@ import {
   type RunSession,
   type SourceSnapshot,
   type SpecificationRecord,
+  type TraceGraph,
+  type TraceLink,
+  type TraceNode,
   type TaskRecord,
   type VerificationRecord,
   type WaitDependency,
@@ -719,6 +722,114 @@ export class MissionLedger {
     } catch (error: unknown) {
       return Err(
         MakeError("integrity_failure", "CORRUPT_EVENT_JSON", "Failed to parse persisted event JSON", {
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  SaveTraceGraph(graph: TraceGraph): Result<void> {
+    if (this.closed) {
+      return Err(MakeError("persistence_failure", "LEDGER_CLOSED", "MissionLedger is closed"));
+    }
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      const upsertNode = this.db.prepare(
+        `INSERT INTO trace_nodes (node_id, mission_id, kind, snapshot_id, spec_revision_id, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(mission_id, node_id) DO UPDATE SET
+           kind = excluded.kind,
+           snapshot_id = excluded.snapshot_id,
+           spec_revision_id = excluded.spec_revision_id,
+           payload_json = excluded.payload_json`,
+      );
+      for (const nodeId of Object.keys(graph.nodes).sort((left, right) => left.localeCompare(right))) {
+        const node = graph.nodes[nodeId];
+        if (node === undefined) {
+          continue;
+        }
+        upsertNode.run(
+          node.nodeId,
+          node.missionId,
+          node.kind,
+          node.snapshotId,
+          node.specRevisionId,
+          JSON.stringify(node),
+        );
+      }
+
+      const upsertLink = this.db.prepare(
+        `INSERT INTO trace_links (link_id, mission_id, kind, from_node_id, to_node_id, status, stale_reason, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(mission_id, link_id) DO UPDATE SET
+           kind = excluded.kind,
+           from_node_id = excluded.from_node_id,
+           to_node_id = excluded.to_node_id,
+           status = excluded.status,
+           stale_reason = excluded.stale_reason,
+           payload_json = excluded.payload_json`,
+      );
+      for (const linkId of Object.keys(graph.links).sort((left, right) => left.localeCompare(right))) {
+        const link = graph.links[linkId];
+        if (link === undefined) {
+          continue;
+        }
+        upsertLink.run(
+          link.linkId,
+          link.missionId,
+          link.kind,
+          link.fromNodeId,
+          link.toNodeId,
+          link.status,
+          link.staleReason,
+          JSON.stringify(link),
+        );
+      }
+      this.db.exec("COMMIT");
+      return Ok(undefined);
+    } catch (error: unknown) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        return Err(
+          MakeError("persistence_failure", "TRACE_SAVE_FAILED", "Failed to save trace graph and rollback transaction", {
+            reason: error instanceof Error ? error.message : "unknown",
+          }),
+        );
+      }
+      return Err(
+        MakeError("persistence_failure", "TRACE_SAVE_FAILED", "Failed to save trace graph", {
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  LoadTraceGraph(missionId: MissionId): Result<TraceGraph> {
+    if (this.closed) {
+      return Err(MakeError("persistence_failure", "LEDGER_CLOSED", "MissionLedger is closed"));
+    }
+    try {
+      const nodeRows = this.db
+        .prepare("SELECT payload_json FROM trace_nodes WHERE mission_id = ? ORDER BY node_id ASC")
+        .all(missionId) as unknown as PayloadRow[];
+      const linkRows = this.db
+        .prepare("SELECT payload_json FROM trace_links WHERE mission_id = ? ORDER BY link_id ASC")
+        .all(missionId) as unknown as PayloadRow[];
+      const nodes: Record<string, TraceNode> = {};
+      for (const row of nodeRows) {
+        const parsed = JSON.parse(row.payload_json) as TraceNode;
+        nodes[parsed.nodeId] = parsed;
+      }
+      const links: Record<string, TraceLink> = {};
+      for (const row of linkRows) {
+        const parsed = JSON.parse(row.payload_json) as TraceLink;
+        links[parsed.linkId] = parsed;
+      }
+      return Ok({ missionId, nodes, links });
+    } catch (error: unknown) {
+      return Err(
+        MakeError("integrity_failure", "CORRUPT_TRACE_JSON", "Failed to parse persisted trace graph JSON", {
           reason: error instanceof Error ? error.message : "unknown",
         }),
       );

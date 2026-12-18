@@ -11,4 +11,5 @@ export * from "./mission-ops.ts";
 export * from "./queries.ts";
 export * from "./result.ts";
 export * from "./task-ops.ts";
+export * from "./traceability/index.ts";
 export * from "./types.ts";
