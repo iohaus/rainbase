@@ -17,6 +17,7 @@ import {
   type CanonicalValue,
   type Clock,
   type Digest,
+  type Mission,
   type MissionId,
   type OperationId,
   type RainbaseError,
@@ -69,6 +70,7 @@ export interface ToolRegistration<TOutput = unknown> {
   readonly requiresApproval: boolean;
   readonly approvalActionKind?: string;
   readonly timeoutMs?: number;
+  Authorize?(mission: Mission, args: CanonicalValue, actor: Actor): Result<void>;
   Execute(args: CanonicalValue, context: ToolExecutionContext): Promise<ToolHandlerOutcome<TOutput>>;
 }
 
@@ -264,6 +266,13 @@ export class ToolGateway {
       );
       if (!approvalCheck.ok) {
         return this.AuditDenial(request, approvalCheck.error);
+      }
+    }
+
+    if (tool.Authorize !== undefined) {
+      const authorized = tool.Authorize(mission, request.args, request.actor);
+      if (!authorized.ok) {
+        return this.AuditDenial(request, authorized.error);
       }
     }
 

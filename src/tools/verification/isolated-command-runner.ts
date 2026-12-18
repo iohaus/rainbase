@@ -57,8 +57,16 @@ export interface ContainerArgSpec {
   readonly command: readonly string[];
 }
 
-export function BuildHardenedContainerArgs(spec: ContainerArgSpec): readonly string[] {
-  const args: string[] = [
+export interface HardeningSpec {
+  readonly runtimeBin?: string;
+  readonly containerName: string;
+  readonly cpuLimit: number;
+  readonly memoryMb: number;
+  readonly pidsLimit: number;
+}
+
+export function BuildHardeningFlags(spec: HardeningSpec): readonly string[] {
+  return [
     "run",
     "--rm",
     "--name",
@@ -79,6 +87,12 @@ export function BuildHardenedContainerArgs(spec: ContainerArgSpec): readonly str
     String(spec.pidsLimit),
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=64m",
+  ];
+}
+
+export function BuildHardenedContainerArgs(spec: ContainerArgSpec): readonly string[] {
+  const args: string[] = [
+    ...BuildHardeningFlags(spec),
     "--network",
     spec.allowNetwork ? "bridge" : "none",
     "-v",
@@ -185,6 +199,7 @@ export class IsolatedCommandRunner {
         readonly stderr: string;
         readonly exitCode: number;
         readonly timedOut: boolean;
+        readonly processError: string | null;
       }>((resolveRun) => {
         execFile(
           this.runtimeBin,
@@ -197,7 +212,7 @@ export class IsolatedCommandRunner {
           },
           (error, stdout, stderr) => {
             if (error === null) {
-              resolveRun({ stdout, stderr, exitCode: 0, timedOut: false });
+              resolveRun({ stdout, stderr, exitCode: 0, timedOut: false, processError: null });
               return;
             }
             const errWithMeta = error as NodeJS.ErrnoException & {
@@ -205,13 +220,24 @@ export class IsolatedCommandRunner {
               readonly signal?: string | null;
               readonly code?: number | string;
             };
-            const timedOut = errWithMeta.killed === true || errWithMeta.signal === "SIGKILL";
+            const processError = typeof errWithMeta.code === "string" ? errWithMeta.code : null;
+            const timedOut = processError === null && (errWithMeta.killed === true || errWithMeta.signal === "SIGKILL");
             const exitCode = typeof errWithMeta.code === "number" ? errWithMeta.code : 1;
-            resolveRun({ stdout, stderr, exitCode, timedOut });
+            resolveRun({ stdout, stderr, exitCode, timedOut, processError });
           },
         );
       });
 
+      if (execution.processError !== null) {
+        return Err(
+          MakeError(
+            execution.processError === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "resource_limit" : "recoverable_external",
+            execution.processError === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "ISOLATED_OUTPUT_LIMIT" : "CONTAINER_RUNTIME_UNAVAILABLE",
+            "Isolated command did not run to completion",
+            { processError: execution.processError },
+          ),
+        );
+      }
       const durationMs = Math.round(performance.now() - startedAt);
       return Ok({
         containerName,
