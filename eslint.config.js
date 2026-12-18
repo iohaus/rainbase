@@ -31,6 +31,7 @@ export default defineConfig(
       "src/tools/**/*.ts",
       "src/runtime/**/*.ts",
       "src/agents/**/*.ts",
+      "src/changes/**/*.ts",
     ],
     rules: {
       "no-restricted-imports": [
