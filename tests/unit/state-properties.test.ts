@@ -78,6 +78,7 @@ function BuildInitialMission(): Mission {
     maxEvidenceGapSeconds: 600,
     allowDynamicPlanning: false,
     evidenceRuleSet: "strict",
+    remediation: null,
   };
   const snapshot: SourceSnapshot = {
     snapshotId: AsSnapshotId("snap-1"),
@@ -153,7 +154,7 @@ function BuildInitialMission(): Mission {
 }
 
 describe("Randomized mission execution properties", () => {
-  it("preserves consistency rules and commit monotonicity across arbitrary interleavings", () => {
+  it("preserves consistency rules and commit monotonicity across arbitrary interleavings", async () => {
     const actionArb = fc.constantFrom<ActionKind>(
       "launch",
       "ready_t1",
@@ -172,7 +173,7 @@ describe("Randomized mission execution properties", () => {
       "recover_session",
     );
 
-    void fc.assert(
+    await fc.assert(
       fc.property(fc.array(actionArb, { minLength: 1, maxLength: 60 }), (actions) => {
         let mission = BuildInitialMission();
         let mono = 0;

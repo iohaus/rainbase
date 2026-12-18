@@ -95,6 +95,7 @@ function CreatePolicy(allowDynamicPlanning = false): RunPolicy {
     maxEvidenceGapSeconds: 900,
     allowDynamicPlanning,
     evidenceRuleSet: "strict",
+    remediation: null,
   };
 }
 

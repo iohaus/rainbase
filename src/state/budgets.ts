@@ -1,4 +1,5 @@
 import { AssertSafeNonNegativeInteger, AssertSafePositiveInteger, CheckedAdd } from "./arithmetic.ts";
+import { ParseRemediationEnvelope } from "./remediation-policy.ts";
 import { Err, MakeError, Ok, type Result } from "./result.ts";
 import type { BudgetUsage, RunPolicy, TaskBudget } from "./types.ts";
 
@@ -20,6 +21,12 @@ export function ValidatePolicy(policy: RunPolicy): Result<RunPolicy> {
   for (const check of checks) {
     if (!check.ok) {
       return check;
+    }
+  }
+  if (policy.remediation !== null) {
+    const envelope = ParseRemediationEnvelope(policy.remediation);
+    if (!envelope.ok) {
+      return envelope;
     }
   }
   return Ok(policy);

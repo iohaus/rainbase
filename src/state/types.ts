@@ -1,5 +1,11 @@
 import { z } from "zod";
 import type { TaskInputRef } from "./canonical.ts";
+import type {
+  ChangeCheckKind,
+  DeclaredRisk,
+  RemediationClass,
+  RemediationEnvelope,
+} from "./remediation-policy.ts";
 import {
   DigestSchema,
   NonEmptyIdSchema,
@@ -196,6 +202,7 @@ export interface RunPolicy {
   readonly maxEvidenceGapSeconds: number;
   readonly allowDynamicPlanning: boolean;
   readonly evidenceRuleSet: string;
+  readonly remediation: RemediationEnvelope | null;
 }
 
 export interface MissionRevision {
@@ -334,14 +341,44 @@ export interface FindingRecord {
   readonly outcome: FindingOutcome;
 }
 
-export interface ChangeCheckSummary {
+export type ChangeAuthorization =
+  | {
+      readonly basis: "policy_envelope";
+      readonly policyId: PolicyId;
+      readonly envelopeDigest: Digest;
+    }
+  | {
+      readonly basis: "human_approval";
+      readonly policyId: PolicyId;
+      readonly approvalId: ApprovalId;
+    };
+
+export const CHANGED_PATH_KINDS = ["added", "modified", "deleted"] as const;
+export type ChangedPathKind = (typeof CHANGED_PATH_KINDS)[number];
+
+export interface ChangedPath {
+  readonly path: string;
+  readonly kind: ChangedPathKind;
+}
+
+export interface CandidateCommit {
+  readonly commit: string;
+  readonly baseCommit: string;
+  readonly changedPaths: readonly ChangedPath[];
+  readonly diffDigest: Digest;
+  readonly diffArtifactId: ArtifactId;
+}
+
+export const CHECK_OUTCOMES = ["pass", "fail", "unknown"] as const;
+export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
+
+export interface ChangeCheckResult {
+  readonly kind: ChangeCheckKind;
   readonly candidateCommit: string;
-  readonly diffWithinPermittedPaths: boolean;
-  readonly requiredTestsPassed: boolean;
-  readonly formalChecksPassed: boolean;
-  readonly qualityGateCommit: string | null;
-  readonly qualityGatePassed: boolean;
-  readonly provenanceVerified: boolean;
+  readonly outcome: CheckOutcome;
+  readonly evidenceArtifactIds: readonly ArtifactId[];
+  readonly summary: string;
+  readonly recordedAtUtc: string;
 }
 
 export interface ChangeRecord {
@@ -352,11 +389,16 @@ export interface ChangeRecord {
   readonly permittedPaths: readonly string[];
   readonly intendedEffect: string;
   readonly acceptanceCriteria: string;
-  readonly requiredChecks: readonly string[];
+  readonly requiredChecks: readonly ChangeCheckKind[];
+  readonly remediationClass: RemediationClass;
+  readonly declaredRisk: DeclaredRisk;
+  readonly proposedBy: Actor;
+  readonly scopeDigest: Digest;
   readonly status: ChangeStatus;
-  readonly authorizationApprovalId: ApprovalId | null;
-  readonly candidateCommit: string | null;
-  readonly checkSummary: ChangeCheckSummary | null;
+  readonly authorization: ChangeAuthorization | null;
+  readonly candidate: CandidateCommit | null;
+  readonly checkResults: readonly ChangeCheckResult[];
+  readonly closingReason: string | null;
 }
 
 export interface ExternalOperationRecord {

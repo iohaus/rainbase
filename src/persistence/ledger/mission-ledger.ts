@@ -397,7 +397,7 @@ export class MissionLedger {
               mission.missionId,
               change.findingId,
               change.status,
-              change.candidateCommit,
+              change.candidate?.commit ?? null,
               JSON.stringify(change),
             );
         }

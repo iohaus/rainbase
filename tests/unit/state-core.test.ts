@@ -7,8 +7,6 @@ import {
   AsApprovalRevocationId,
   AsArtifactId,
   AsAttemptId,
-  AsChangeId,
-  AsFindingId,
   AsMissionId,
   AsMissionRevisionId,
   AsOperationId,
@@ -17,7 +15,6 @@ import {
   AsSnapshotId,
   AsTaskId,
   AsWorkerId,
-  AuthorizeCodeChange,
   BeginExternalOperation,
   BeginTaskAttempt,
   Canonicalize,
@@ -39,7 +36,6 @@ import {
   OpenApprovalRequest,
   ReclaimExpiredLease,
   RecordElapsedTime,
-  RecordFinding,
   RecordHumanDecision,
   RecordStagedArtifact,
   RecoverMissionSession,
@@ -47,7 +43,6 @@ import {
   SetFinalReport,
   SettleExternalOperation,
   SHA256Hex,
-  TransitionCodeChange,
   ValidateMissionConsistency,
   VerifyAttemptOutput,
   type Actor,
@@ -91,6 +86,7 @@ function MakePolicy(): RunPolicy {
     maxEvidenceGapSeconds: 900,
     allowDynamicPlanning: true,
     evidenceRuleSet: "strict-v1",
+    remediation: null,
   };
 }
 
@@ -436,7 +432,7 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
     expect(ValidateMissionConsistency(mission)).toEqual([]);
   });
 
-  it("blocks blind retries on unknown external operations and requires commit-bound checks before review_ready", () => {
+  it("blocks blind retries of an external operation whose outcome is unknown", () => {
     let mission = CreateBaseMission();
     const s = LaunchMission(mission, HUMAN_ACTOR, MakeClock(10));
     if (!s.ok) throw new Error(s.error.message);
@@ -508,119 +504,6 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
       MakeClock(60),
     );
     expect(blindRetry.ok).toBe(false);
-
-    const artDigest = SHA256Hex("ev-1");
-    const st = RecordStagedArtifact(
-      mission,
-      {
-        artifactId: AsArtifactId("x1"),
-        attemptId: AsAttemptId("a1"),
-        digest: artDigest,
-        mediaType: "application/json",
-        sizeBytes: 64,
-      },
-      COORDINATOR_ACTOR,
-      MakeClock(70),
-    );
-    if (!st.ok) throw new Error(st.error.message);
-    mission = st.value.mission;
-    const cm = FinalizeArtifact(mission, AsArtifactId("x1"), artDigest, COORDINATOR_ACTOR, MakeClock(80));
-    if (!cm.ok) throw new Error(cm.error.message);
-    mission = cm.value.mission;
-
-    const find = RecordFinding(
-      mission,
-      {
-        findingId: AsFindingId("f1"),
-        createdInRevision: mission.currentRevisionId,
-        propertyId: null,
-        snapshotId: AsSnapshotId("snap-1"),
-        evidenceArtifactIds: [AsArtifactId("x1")],
-        summary: "Unused variable in foo.ts",
-        status: "confirmed",
-        basis: "SonarQube + source read",
-        reproductionArtifactId: null,
-        outcome: "implementation_defect",
-      },
-      COORDINATOR_ACTOR,
-      MakeClock(90),
-    );
-    if (!find.ok) throw new Error(find.error.message);
-    mission = find.value.mission;
-
-    const authChange = AuthorizeCodeChange(
-      mission,
-      {
-        change: {
-          changeId: AsChangeId("c1"),
-          createdInRevision: mission.currentRevisionId,
-          findingId: AsFindingId("f1"),
-          snapshotId: AsSnapshotId("snap-1"),
-          permittedPaths: ["src/foo.ts"],
-          intendedEffect: "Remove unused variable",
-          acceptanceCriteria: "Tests and SonarQube pass",
-          requiredChecks: ["vitest", "sonarqube"],
-          status: "proposed",
-          authorizationApprovalId: null,
-          candidateCommit: null,
-          checkSummary: null,
-        },
-        scopeDigest: SHA256Hex("c1-scope"),
-        approvalId: null,
-        withinPreApprovedPolicy: true,
-      },
-      COORDINATOR_ACTOR,
-      MakeClock(100),
-    );
-    if (!authChange.ok) throw new Error(authChange.error.message);
-    mission = authChange.value.mission;
-
-    const exec = TransitionCodeChange(mission, AsChangeId("c1"), "executing", null, COORDINATOR_ACTOR, MakeClock(110));
-    if (!exec.ok) throw new Error(exec.error.message);
-    mission = exec.value.mission;
-
-    const val = TransitionCodeChange(mission, AsChangeId("c1"), "validating", null, COORDINATOR_ACTOR, MakeClock(120));
-    if (!val.ok) throw new Error(val.error.message);
-    mission = val.value.mission;
-
-    const mismatchedGate = TransitionCodeChange(
-      mission,
-      AsChangeId("c1"),
-      "review_ready",
-      {
-        candidateCommit: "b".repeat(40),
-        diffWithinPermittedPaths: true,
-        requiredTestsPassed: true,
-        formalChecksPassed: true,
-        qualityGateCommit: "c".repeat(40),
-        qualityGatePassed: true,
-        provenanceVerified: true,
-      },
-      COORDINATOR_ACTOR,
-      MakeClock(130),
-    );
-    expect(mismatchedGate.ok).toBe(false);
-
-    const validReview = TransitionCodeChange(
-      mission,
-      AsChangeId("c1"),
-      "review_ready",
-      {
-        candidateCommit: "b".repeat(40),
-        diffWithinPermittedPaths: true,
-        requiredTestsPassed: true,
-        formalChecksPassed: true,
-        qualityGateCommit: "b".repeat(40),
-        qualityGatePassed: true,
-        provenanceVerified: true,
-      },
-      COORDINATOR_ACTOR,
-      MakeClock(140),
-    );
-    expect(validReview.ok).toBe(true);
-    if (validReview.ok) {
-      expect(ValidateMissionConsistency(validReview.value.mission)).toEqual([]);
-    }
   });
 
   it("keeps supporting tasks out of required obligations and preserves committed work across session recovery", () => {

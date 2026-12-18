@@ -1,3 +1,4 @@
+import { EvaluateReviewEligibility } from "./change-ops.ts";
 import {
   ActivePolicy,
   ActiveRevision,
@@ -129,22 +130,11 @@ export function ValidateMissionConsistency(mission: Mission): readonly Consisten
   }
 
   for (const change of Object.values(mission.changes)) {
-    if (change.status === "review_ready") {
-      const checks = change.checkSummary;
-      if (
-        checks === null ||
-        !checks.diffWithinPermittedPaths ||
-        !checks.requiredTestsPassed ||
-        !checks.formalChecksPassed ||
-        !checks.qualityGatePassed ||
-        checks.qualityGateCommit !== checks.candidateCommit ||
-        !checks.provenanceVerified
-      ) {
-        violations.push({
-          rule: "change_review_gates_unmet",
-          message: `change ${change.changeId} marked review_ready without passing all checks`,
-        });
-      }
+    if (change.status === "review_ready" && !EvaluateReviewEligibility(mission, change).ok) {
+      violations.push({
+        rule: "change_review_gates_unmet",
+        message: `change ${change.changeId} marked review_ready without passing all checks`,
+      });
     }
   }
 

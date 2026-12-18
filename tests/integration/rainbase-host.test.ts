@@ -41,6 +41,7 @@ function BuildMissionPayload(): InitializeMissionInput {
     maxEvidenceGapSeconds: 900,
     allowDynamicPlanning: false,
     evidenceRuleSet: "strict",
+    remediation: null,
   };
   const snapshot: SourceSnapshot = {
     snapshotId: AsSnapshotId("snap-1"),

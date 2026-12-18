@@ -3,8 +3,11 @@ import type { RunLogProjector } from "../events/run-log-projector.ts";
 import type { MissionLedger, MissionSummary } from "../persistence/ledger/mission-ledger.ts";
 import { SelectNextSchedulableAssignments, type ScheduledAssignment } from "../scheduler/task-scheduler.ts";
 import {
+  AbandonCodeChange,
   ActivePolicy,
   AddSupportingTasks,
+  AuthorizeCodeChange,
+  BeginCodeChangeExecution,
   AppendMissionEvent,
   ApplyMissionRevision,
   BeginExternalOperation,
@@ -25,16 +28,22 @@ import {
   InitializeMission,
   LaunchMission,
   MakeError,
+  MarkChangeReviewReady,
   MarkMissionWaiting,
   MarkTaskReady,
   Ok,
   OpenApprovalRequest,
+  ProposeCodeChange,
   ReclaimExpiredLease,
+  RecordCandidateCommit,
+  RecordChangeCheckResult,
   RecordElapsedTime,
   RecordExternalReceipt,
+  RecordFinding,
   RecordHumanDecision,
   RecordStagedArtifact,
   RecoverMissionSession,
+  RejectCodeChange,
   RejectTaskAttempt,
   ResumeFromWaiting,
   RevokeHumanDecision,
@@ -49,10 +58,16 @@ import {
   type ApprovalRevocationId,
   type ArtifactId,
   type AttemptId,
+  type AuthorizeCodeChangeInput,
   type BeginAttemptInput,
   type BeginExternalOperationInput,
+  type CandidateCommit,
+  type ChangeId,
+  type ChangeProposal,
+  type CheckResultInput,
   type Clock,
   type Digest,
+  type FindingRecord,
   type InitializeMissionInput,
   type Mission,
   type MissionChange,
@@ -373,6 +388,42 @@ export class MissionCoordinator {
     return this.RunOnMission(missionId, (m) =>
       SettleExternalOperation(m, operationId, outcome, note, receiptDigest, actor, this.clock.Read()),
     );
+  }
+
+  RecordFinding(missionId: MissionId, finding: FindingRecord, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordFinding(m, finding, actor, this.clock.Read()));
+  }
+
+  ProposeCodeChange(missionId: MissionId, proposal: ChangeProposal, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ProposeCodeChange(m, proposal, actor, this.clock.Read()));
+  }
+
+  AuthorizeCodeChange(missionId: MissionId, input: AuthorizeCodeChangeInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => AuthorizeCodeChange(m, input, actor, this.clock.Read()));
+  }
+
+  BeginCodeChangeExecution(missionId: MissionId, changeId: ChangeId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => BeginCodeChangeExecution(m, changeId, actor, this.clock.Read()));
+  }
+
+  RecordCandidateCommit(missionId: MissionId, changeId: ChangeId, candidate: CandidateCommit, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordCandidateCommit(m, changeId, candidate, actor, this.clock.Read()));
+  }
+
+  RecordChangeCheckResult(missionId: MissionId, changeId: ChangeId, result: CheckResultInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordChangeCheckResult(m, changeId, result, actor, this.clock.Read()));
+  }
+
+  MarkChangeReviewReady(missionId: MissionId, changeId: ChangeId, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => MarkChangeReviewReady(m, changeId, actor, this.clock.Read()));
+  }
+
+  RejectCodeChange(missionId: MissionId, changeId: ChangeId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RejectCodeChange(m, changeId, reason, actor, this.clock.Read()));
+  }
+
+  AbandonCodeChange(missionId: MissionId, changeId: ChangeId, reason: string, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => AbandonCodeChange(m, changeId, reason, actor, this.clock.Read()));
   }
 
   RecordAuditEvent(

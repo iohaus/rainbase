@@ -1,11 +1,8 @@
-import { CheckApprovalValidity } from "./approval-ops.ts";
 import type { ClockReading } from "./clock.ts";
 import { AppendMissionEvent, BuildMissionEvent, type MissionChange } from "./event-builder.ts";
 import type {
-  ApprovalId,
   ArtifactId,
   AttemptId,
-  ChangeId,
   Digest,
   EventId,
   OperationId,
@@ -16,9 +13,6 @@ import { Err, MakeError, Ok, type Result } from "./result.ts";
 import type {
   Actor,
   AttemptRecord,
-  ChangeCheckSummary,
-  ChangeRecord,
-  ChangeStatus,
   ExternalOperationRecord,
   FindingRecord,
   Mission,
@@ -341,141 +335,6 @@ export function RecordFinding(
     causationId,
     inputArtifactIds: finding.evidenceArtifactIds,
     details: { findingId: finding.findingId, status: finding.status, outcome: finding.outcome },
-  });
-  if (!event.ok) {
-    return event;
-  }
-  return Ok(AppendMissionEvent(nextMission, event.value));
-}
-
-export interface AuthorizeCodeChangeInput {
-  readonly change: ChangeRecord;
-  readonly scopeDigest: Digest;
-  readonly approvalId: ApprovalId | null;
-  readonly withinPreApprovedPolicy: boolean;
-}
-
-export function AuthorizeCodeChange(
-  mission: Mission,
-  input: AuthorizeCodeChangeInput,
-  actor: Actor,
-  clock: ClockReading,
-  causationId: EventId | null = null,
-): Result<MissionChange> {
-  const { change } = input;
-  if (mission.changes[change.changeId] !== undefined) {
-    return Err(MakeError("invalid_input", "DUPLICATE_CHANGE_ID", `Change ${change.changeId} already exists`));
-  }
-  const finding = mission.findings[change.findingId];
-  if (finding?.status !== "confirmed") {
-    return Err(MakeError("domain_outcome", "FINDING_NOT_CONFIRMED", "Change must reference a confirmed finding"));
-  }
-  if (mission.snapshots[change.snapshotId] === undefined || finding.snapshotId !== change.snapshotId) {
-    return Err(MakeError("integrity_failure", "CHANGE_SNAPSHOT_MISMATCH", "Change snapshot must match confirmed finding snapshot"));
-  }
-  if (change.permittedPaths.length === 0) {
-    return Err(MakeError("invalid_input", "EMPTY_PERMITTED_PATHS", "Change must declare permitted paths"));
-  }
-  if (!input.withinPreApprovedPolicy) {
-    if (input.approvalId === null) {
-      return Err(MakeError("authorization_violation", "APPROVAL_REQUIRED", "Change requires human approval outside policy envelope"));
-    }
-    const approvalCheck = CheckApprovalValidity(
-      mission,
-      input.approvalId,
-      "change_authorization",
-      input.scopeDigest,
-      [change.changeId],
-      clock,
-    );
-    if (!approvalCheck.ok) {
-      return approvalCheck;
-    }
-  }
-
-  const authorized: ChangeRecord = {
-    ...change,
-    status: "authorized",
-    authorizationApprovalId: input.approvalId,
-  };
-  const nextMission: Mission = {
-    ...mission,
-    changes: { ...mission.changes, [change.changeId]: authorized },
-  };
-  const event = BuildMissionEvent(nextMission, actor, clock, {
-    kind: "code_change_authorized",
-    causationId,
-    approvalId: input.approvalId,
-    previousStatus: "proposed",
-    nextStatus: "authorized",
-    details: { changeId: change.changeId, findingId: change.findingId, withinPreApprovedPolicy: input.withinPreApprovedPolicy },
-  });
-  if (!event.ok) {
-    return event;
-  }
-  return Ok(AppendMissionEvent(nextMission, event.value));
-}
-
-export function TransitionCodeChange(
-  mission: Mission,
-  changeId: ChangeId,
-  targetStatus: ChangeStatus,
-  checkSummary: ChangeCheckSummary | null,
-  actor: Actor,
-  clock: ClockReading,
-  causationId: EventId | null = null,
-): Result<MissionChange> {
-  const change = mission.changes[changeId];
-  if (change === undefined) {
-    return Err(MakeError("invalid_input", "UNKNOWN_CHANGE", `Change ${changeId} does not exist`));
-  }
-  const allowed: Readonly<Record<ChangeStatus, readonly ChangeStatus[]>> = {
-    proposed: ["authorized", "rejected", "abandoned"],
-    authorized: ["executing", "rejected", "abandoned"],
-    executing: ["validating", "rejected", "abandoned"],
-    validating: ["review_ready", "rejected", "abandoned"],
-    review_ready: ["abandoned"],
-    rejected: [],
-    abandoned: [],
-  };
-  if (!allowed[change.status].includes(targetStatus)) {
-    return Err(MakeError("domain_outcome", "INVALID_CHANGE_TRANSITION", `Cannot transition change from ${change.status} to ${targetStatus}`));
-  }
-  if (targetStatus === "review_ready") {
-    if (checkSummary === null) {
-      return Err(MakeError("integrity_failure", "MISSING_CHECK_SUMMARY", "Review readiness requires validation evidence"));
-    }
-    const commitValid = /^[a-f0-9]{40}$/.test(checkSummary.candidateCommit);
-    const gateBound = checkSummary.qualityGateCommit === checkSummary.candidateCommit;
-    if (
-      !commitValid ||
-      !checkSummary.diffWithinPermittedPaths ||
-      !checkSummary.requiredTestsPassed ||
-      !checkSummary.formalChecksPassed ||
-      !gateBound ||
-      !checkSummary.qualityGatePassed ||
-      !checkSummary.provenanceVerified
-    ) {
-      return Err(MakeError("domain_outcome", "REVIEW_GATES_UNMET", "All candidate validation gates must pass before review_ready"));
-    }
-  }
-
-  const updated: ChangeRecord = {
-    ...change,
-    status: targetStatus,
-    candidateCommit: checkSummary?.candidateCommit ?? change.candidateCommit,
-    checkSummary: checkSummary ?? change.checkSummary,
-  };
-  const nextMission: Mission = {
-    ...mission,
-    changes: { ...mission.changes, [changeId]: updated },
-  };
-  const event = BuildMissionEvent(nextMission, actor, clock, {
-    kind: "code_change_transitioned",
-    causationId,
-    previousStatus: change.status,
-    nextStatus: targetStatus,
-    details: { changeId, candidateCommit: updated.candidateCommit },
   });
   if (!event.ok) {
     return event;

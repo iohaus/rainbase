@@ -50,6 +50,7 @@ function MakeMissionInput(missionIdStr: string): InitializeMissionInput {
     maxEvidenceGapSeconds: 900,
     allowDynamicPlanning: true,
     evidenceRuleSet: "strict",
+    remediation: null,
   };
   const snapshot: SourceSnapshot = {
     snapshotId: AsSnapshotId("snap-1"),
