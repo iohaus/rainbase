@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AsApprovalId, AsArtifactId, AsChangeId, AsFindingId, AsMissionRevisionId, AsPolicyId, AsSnapshotId, SHA256Hex, type ChangeRecord } from "../../src/state/index.ts";
+import { AsApprovalId, AsArtifactId, AsAttemptId, AsChangeId, AsOperationId, AsTaskId, AsFindingId, AsMissionRevisionId, AsPolicyId, AsSnapshotId, SHA256Hex, type ChangeRecord, type ExternalOperationRecord } from "../../src/state/index.ts";
 import { FakeGitHub } from "../support/fake-github.ts";
 import {
   BuildDraftDescription,
@@ -11,7 +11,9 @@ import {
   CheckPromotionAllowed,
   EnsureDraftPullRequest,
   PromoteToReadyForReview,
+  CandidatePullRequestTools,
   PushCandidateBranch,
+  ReconcilePush,
   type CandidateRemote,
   type GitHubPullRequestSummary,
 } from "../../src/tools/github/index.ts";
@@ -164,5 +166,44 @@ describe("Draft validation pull request lifecycle", () => {
 
     const wrongHead = await PromoteToReadyForReview(client, remote, { branch: BRANCH, expectedHeadSha: other, title: "t", body });
     expect(!wrongHead.ok && wrongHead.error.code).toBe("CANDIDATE_PR_HEAD_MISMATCH");
+  });
+
+  it("reconciles interrupted push, draft and promotion operations from the remote state", async () => {
+    const { repoDir, bareDir, candidate, other, remote } = Setup();
+    expect(await ReconcilePush(repoDir, remote, BRANCH_REF, candidate)).toMatchObject({ status: "failed", note: "Remote branch does not exist" });
+    expect((await PushCandidateBranch(repoDir, remote, BRANCH_REF, candidate)).ok).toBe(true);
+    expect((await ReconcilePush(repoDir, remote, BRANCH_REF, candidate)).status).toBe("reconciled");
+    expect((await ReconcilePush(repoDir, remote, BRANCH_REF, other)).status).toBe("failed");
+
+    const github = new FakeGitHub(bareDir);
+    const tools = CandidatePullRequestTools(repoDir, remote, github.Client());
+    const byName = (name: string) => {
+      const tool = tools.find((entry) => entry.name === name);
+      if (tool?.Reconcile === undefined) throw new Error(`missing reconcile for ${name}`);
+      return tool.Reconcile.bind(tool);
+    };
+    const args = { changeId: "m-1:change:1", branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate };
+    const draftReconcile = byName("github_ensure_draft_pull_request");
+    const readyReconcile = byName("github_mark_ready_for_review");
+    const operation: ExternalOperationRecord = {
+      operationId: AsOperationId("op-1"),
+      operationKey: SHA256Hex("key"),
+      taskId: AsTaskId("t-1"),
+      attemptId: AsAttemptId("a-1"),
+      kind: "github_ensure_draft_pull_request@1",
+      externalSystem: "github",
+      requestDigest: SHA256Hex("request"),
+      idempotencyKey: "key",
+      requestArgs: args,
+      status: "unknown",
+      receiptDigest: null,
+      note: null,
+    };
+    expect((await draftReconcile(args, operation)).status).toBe("failed");
+    expect((await EnsureDraftPullRequest(github.Client(), remote, { branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate })).ok).toBe(true);
+    expect((await draftReconcile(args, operation)).status).toBe("reconciled");
+    expect((await readyReconcile(args, operation)).status).toBe("failed");
+    expect((await draftReconcile({ ...args, expectedHeadSha: other }, operation)).status).toBe("unknown");
+    expect((await byName("github_push_candidate_branch")({ changeId: "c", branchRef: BRANCH_REF, commit: candidate }, operation)).status).toBe("reconciled");
   });
 });
