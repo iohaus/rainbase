@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   createOmega,
+  runOmegaDurableTaskEpoch,
   DurableRunController,
   DurableRunWorker,
   SqliteDurableRunStore,
@@ -33,6 +34,9 @@ const DEFAULT_STALL_MARGIN_MS = 30_000;
 const RUNTIME_ACTOR: Actor = { actorId: "omega-runner", role: "runtime" };
 const UNFINISHED_RUN_STATUSES = ["queued", "running", "paused", "waiting_for_input"] as const;
 const MAX_LISTED_RUNS = 10_000;
+const TOOL_JOURNAL_RUN_ID = "rainbase-tool-journal";
+const MIN_HEARTBEAT_INTERVAL_MS = 10;
+const HEARTBEATS_PER_STALE_THRESHOLD = 3;
 
 export interface OmegaRoleSpec {
   readonly id: string;
@@ -51,9 +55,47 @@ export interface OmegaBridgedTool {
   Execute(input: Readonly<Record<string, unknown>>): Promise<unknown>;
 }
 
+export interface OmegaToolRequest {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: Readonly<Record<string, string | number | boolean | null>>;
+}
+
+export interface OmegaModelTurn {
+  readonly text: string;
+  readonly toolCalls: readonly OmegaToolRequest[];
+}
+
+export interface OmegaModelTurnContext {
+  readonly toolResultCount: number;
+}
+
 export interface OmegaTextModelHandler {
   readonly id: string;
-  Generate(prompt: string, systemInstructions: string): Promise<string>;
+  Generate(prompt: string, systemInstructions: string, context: OmegaModelTurnContext): Promise<string | OmegaModelTurn>;
+}
+
+export type SideEffectStepKind = "activity" | "compute";
+
+export interface SideEffectStep {
+  readonly stepId: string;
+  readonly kind: SideEffectStepKind;
+  Run(): Promise<JsonValue>;
+}
+
+export interface SideEffectStepReceipt {
+  readonly stepId: string;
+  readonly kind: SideEffectStepKind;
+  readonly status: "succeeded" | "failed";
+  readonly replayed: boolean;
+  readonly result: JsonValue | null;
+}
+
+export interface SideEffectEpochReceipt {
+  readonly taskId: string;
+  readonly epochId: string;
+  readonly status: "succeeded" | "failed";
+  readonly steps: readonly SideEffectStepReceipt[];
 }
 
 export interface OmegaRunnerConfig {
@@ -124,8 +166,15 @@ function BuildCustomProvider(handler: OmegaTextModelHandler): ModelProvider {
         .filter((m) => m.role === "user")
         .map((m) => ExtractContentText(m.content))
         .join("\n");
-      const content = await handler.Generate(userMessages, systemMessage);
-      return { content };
+      const toolResultCount = request.messages.filter((m) => m.role === "tool").length;
+      const turn = await handler.Generate(userMessages, systemMessage, { toolResultCount });
+      if (typeof turn === "string") {
+        return { content: turn };
+      }
+      return {
+        content: turn.text,
+        toolCalls: turn.toolCalls.map((call) => ({ id: call.id, name: call.name, arguments: { ...call.arguments } })),
+      };
     },
   };
 }
@@ -147,6 +196,7 @@ export class OmegaRunner {
   readonly journalDbPath: string;
   readonly workerId: string;
   readonly recoverStaleAfterMs: number | undefined;
+  readonly heartbeatIntervalMs: number;
   private readonly coordinator: MissionCoordinator;
   private readonly crewConfigDigest: Digest;
   private readonly rolesById: ReadonlyMap<string, OmegaRoleSpec>;
@@ -162,6 +212,7 @@ export class OmegaRunner {
     journalDbPath: string,
     workerId: string,
     recoverStaleAfterMs: number | undefined,
+    heartbeatIntervalMs: number,
     coordinator: MissionCoordinator,
     crewConfigDigest: Digest,
     rolesById: ReadonlyMap<string, OmegaRoleSpec>,
@@ -175,6 +226,7 @@ export class OmegaRunner {
     this.journalDbPath = journalDbPath;
     this.workerId = workerId;
     this.recoverStaleAfterMs = recoverStaleAfterMs;
+    this.heartbeatIntervalMs = heartbeatIntervalMs;
     this.coordinator = coordinator;
     this.crewConfigDigest = crewConfigDigest;
     this.rolesById = rolesById;
@@ -234,19 +286,20 @@ export class OmegaRunner {
         ...(providers.length > 0 ? { providers } : {}),
         journal: {
           store: journalStore,
-          runId: config.workerId,
+          runId: TOOL_JOURNAL_RUN_ID,
         },
       });
 
+      const staleThresholdMs = config.taskTimeoutMs + (config.stallMarginMs ?? DEFAULT_STALL_MARGIN_MS);
+      const heartbeatIntervalMs = Math.max(MIN_HEARTBEAT_INTERVAL_MS, Math.floor(staleThresholdMs / HEARTBEATS_PER_STALE_THRESHOLD));
       const controller = new DurableRunController({
         runtime: app.runtime,
         store: runStore,
         maxRunDurationMs: config.taskTimeoutMs,
+        heartbeatIntervalMs,
       });
 
-      const recoverStaleAfterMs = config.designatedRecoveryWorker
-        ? config.taskTimeoutMs + (config.stallMarginMs ?? DEFAULT_STALL_MARGIN_MS)
-        : undefined;
+      const recoverStaleAfterMs = config.designatedRecoveryWorker ? staleThresholdMs : undefined;
 
       const worker = new DurableRunWorker({
         controller,
@@ -260,6 +313,7 @@ export class OmegaRunner {
           journalDbPath,
           config.workerId,
           recoverStaleAfterMs,
+          heartbeatIntervalMs,
           config.coordinator,
           config.crewConfigDigest,
           rolesById,
@@ -445,6 +499,44 @@ export class OmegaRunner {
       return Err(
         MakeError("recoverable_external", "OMEGA_CANCEL_FAILED", "Failed to cancel Omega durable run", {
           omegaRunId,
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  async RunSideEffectEpoch(taskId: string, epochId: string, steps: readonly SideEffectStep[]): Promise<Result<SideEffectEpochReceipt>> {
+    if (this.closed) {
+      return Err(MakeError("persistence_failure", "OMEGA_RUNNER_CLOSED", "OmegaRunner is closed"));
+    }
+    try {
+      const receipt = await runOmegaDurableTaskEpoch({
+        taskId,
+        epochId,
+        journal: this.journalStore,
+        steps: steps.map((step) => ({
+          stepId: step.stepId,
+          stepKind: step.kind,
+          handler: async () => ({ result: await step.Run() }),
+        })),
+      });
+      return Ok({
+        taskId: receipt.taskId,
+        epochId: receipt.epochId,
+        status: receipt.status,
+        steps: receipt.steps.map((step) => ({
+          stepId: step.stepId,
+          kind: step.stepKind === "activity" ? "activity" : "compute",
+          status: step.status,
+          replayed: step.replayed,
+          result: step.result ?? null,
+        })),
+      });
+    } catch (error: unknown) {
+      return Err(
+        MakeError("recoverable_external", "OMEGA_EPOCH_FAILED", "Side-effect epoch did not complete", {
+          taskId,
+          epochId,
           reason: error instanceof Error ? error.message : "unknown",
         }),
       );

@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { RecoveryReconciler } from "../../src/coordinator/recovery-reconciler.ts";
 import { RainbaseHost } from "../../src/host/rainbase-host.ts";
 import {
@@ -33,22 +32,10 @@ import {
   T3,
   type Stores,
 } from "../support/recovery-fixtures.ts";
+import { ScopeOf, type TestScope } from "../support/test-scope.ts";
 
 const DRIVER = join(import.meta.dirname, "driver.ts");
 const CHILD_ENV = { ...process.env, NODE_COMPILE_CACHE: join(import.meta.dirname, "..", "..", "node_modules", ".cache", "node-compile") };
-const cleanups: (() => void | Promise<void>)[] = [];
-
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-function DataDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "rainbase-fault-"));
-  cleanups.push(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
-}
 
 function RunUntilKilled(scenario: string, dataDir: string, externalUrl = ""): Promise<NodeJS.Signals | null> {
   return new Promise((resolveExit, rejectExit) => {
@@ -68,12 +55,8 @@ function RunUntilKilled(scenario: string, dataDir: string, externalUrl = ""): Pr
   });
 }
 
-function Reopen(dataDir: string, incarnation: string): Stores {
-  const stores = OpenStores(dataDir, incarnation);
-  cleanups.push(() => {
-    stores.Close();
-  });
-  return stores;
+function Reopen(scope: TestScope, dataDir: string, incarnation: string): Stores {
+  return scope.Keep(OpenStores(dataDir, incarnation));
 }
 
 function MissionOf(stores: Stores): Mission {
@@ -108,7 +91,7 @@ interface ExternalSystem {
   writeCount: number;
 }
 
-async function StartExternalSystem(): Promise<ExternalSystem> {
+async function StartExternalSystem(scope: TestScope): Promise<ExternalSystem> {
   const system: ExternalSystem = { url: "", writes: new Set(), writeCount: 0 };
   const server: Server = createServer((request, response) => {
     if (request.url === "/write") {
@@ -128,7 +111,7 @@ async function StartExternalSystem(): Promise<ExternalSystem> {
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no address");
-  cleanups.push(() => {
+  scope.Defer(() => {
     server.closeAllConnections();
     server.close();
   });
@@ -166,11 +149,12 @@ function RemoteWriteGateway(stores: Stores, system: ExternalSystem): ToolGateway
   return gateway;
 }
 
-describe("Crash at each ledger and artifact commit boundary", () => {
-  it("leaves only an unreferenced orphan when killed after publishing bytes but before the artifact commit", async () => {
-    const dataDir = DataDir();
+describe.concurrent("Crash at each ledger and artifact commit boundary", () => {
+  it("leaves only an unreferenced orphan when killed after publishing bytes but before the artifact commit", async (context) => {
+      const scope = ScopeOf(context);
+    const dataDir = scope.DataDir("rainbase-fault-");
     expect(await RunUntilKilled("after_publish_before_ledger", dataDir)).toBe("SIGKILL");
-    const stores = Reopen(dataDir, "proc-recovered");
+    const stores = Reopen(scope, dataDir, "proc-recovered");
     const report = await Recover(stores);
     expect(report.decisions).toMatchObject({ committedTaskIds: ["t1"], retryableTaskIds: ["t2"], artifactProblems: [], missionBlocked: false });
     const mission = MissionOf(stores);
@@ -179,10 +163,11 @@ describe("Crash at each ledger and artifact commit boundary", () => {
     ExpectSafeState(stores);
   });
 
-  it("keeps a verified but uncommitted output out of the task result and retries the task", async () => {
-    const dataDir = DataDir();
+  it("keeps a verified but uncommitted output out of the task result and retries the task", async (context) => {
+      const scope = ScopeOf(context);
+    const dataDir = scope.DataDir("rainbase-fault-");
     expect(await RunUntilKilled("after_artifact_commit_before_task_commit", dataDir)).toBe("SIGKILL");
-    const stores = Reopen(dataDir, "proc-recovered");
+    const stores = Reopen(scope, dataDir, "proc-recovered");
     const report = await Recover(stores);
     expect(report.decisions).toMatchObject({ interruptedAttemptIds: ["a2"], retryableTaskIds: ["t2"] });
     expect(MissionOf(stores).tasks[T2]?.committedArtifactId).toBeNull();
@@ -193,10 +178,11 @@ describe("Crash at each ledger and artifact commit boundary", () => {
     ExpectSafeState(stores);
   });
 
-  it("never reschedules a task committed just before the kill and releases its dependants", async () => {
-    const dataDir = DataDir();
+  it("never reschedules a task committed just before the kill and releases its dependants", async (context) => {
+      const scope = ScopeOf(context);
+    const dataDir = scope.DataDir("rainbase-fault-");
     expect(await RunUntilKilled("after_task_commit", dataDir)).toBe("SIGKILL");
-    const stores = Reopen(dataDir, "proc-recovered");
+    const stores = Reopen(scope, dataDir, "proc-recovered");
     const report = await Recover(stores);
     expect(report.decisions).toMatchObject({ committedTaskIds: ["t1", "t2"], retryableTaskIds: [], interruptedAttemptIds: [] });
     const scheduled = Must(stores.coordinator.PlanSchedule(RECOVERY_MISSION_ID)).map((assignment) => assignment.taskId);
@@ -207,17 +193,15 @@ describe("Crash at each ledger and artifact commit boundary", () => {
     ExpectSafeState(stores);
   });
 
-  it("refuses a commit from the worker that held the lease before the restart", async () => {
-    const dataDir = DataDir();
+  it("refuses a commit from the worker that held the lease before the restart", async (context) => {
+      const scope = ScopeOf(context);
+    const dataDir = scope.DataDir("rainbase-fault-");
     expect(await RunUntilKilled("after_start", dataDir)).toBe("SIGKILL");
-    const recovered = Reopen(dataDir, "proc-recovered");
+    const recovered = Reopen(scope, dataDir, "proc-recovered");
     await Recover(recovered);
     const fresh = StartAttempt(recovered.coordinator, T2, "a3", "w1");
 
-    const stale = OpenStores(dataDir, "proc-killed");
-    cleanups.push(() => {
-      stale.Close();
-    });
+    const stale = scope.Keep(OpenStores(dataDir, "proc-killed"));
     const stalePublish = stale.coordinator.PublishAndFinalizeArtifact(RECOVERY_MISSION_ID, AsArtifactId("x-stale"), AsAttemptId("a2"), Buffer.from("{}"), "application/json", COORDINATOR_ACTOR);
     expect(stalePublish.ok).toBe(false);
     const staleCommit = stale.coordinator.CommitTaskOutcome(RECOVERY_MISSION_ID, T2, AsAttemptId("a2"), AsArtifactId("x-t1"), COORDINATOR_ACTOR);
@@ -230,11 +214,12 @@ describe("Crash at each ledger and artifact commit boundary", () => {
   });
 
   for (const scenario of ["mid_external_call", "after_external_write_before_receipt"] as const) {
-    it(`settles an external write interrupted ${scenario === "mid_external_call" ? "mid-call" : "after the remote applied it"} from the remote's own state`, async () => {
-      const system = await StartExternalSystem();
-      const dataDir = DataDir();
+    it(`settles an external write interrupted ${scenario === "mid_external_call" ? "mid-call" : "after the remote applied it"} from the remote's own state`, async (context) => {
+      const scope = ScopeOf(context);
+      const system = await StartExternalSystem(scope);
+      const dataDir = scope.DataDir("rainbase-fault-");
       expect(await RunUntilKilled(scenario, dataDir, system.url)).toBe("SIGKILL");
-      const stores = Reopen(dataDir, "proc-recovered");
+      const stores = Reopen(scope, dataDir, "proc-recovered");
 
       const blindRecovery = await Recover(stores);
       expect(blindRecovery.decisions).toMatchObject({ newlyUnknownOperationIds: ["op-t2"], uncertainAttemptIds: ["a2"], blockedTaskIds: ["t2"] });
@@ -247,7 +232,7 @@ describe("Crash at each ledger and artifact commit boundary", () => {
       expect(retryWhileUnknown.ok).toBe(false);
 
       stores.Close();
-      const later = Reopen(dataDir, "proc-reconciled");
+      const later = Reopen(scope, dataDir, "proc-reconciled");
       const reconciled = await Recover(later, RemoteWriteGateway(later, system));
       const applied = system.writes.size === 1;
       expect(reconciled.operations).toMatchObject([{ operationId: "op-t2", outcome: applied ? "reconciled" : "failed" }]);
@@ -261,8 +246,9 @@ describe("Crash at each ledger and artifact commit boundary", () => {
     });
   }
 
-  it("lets a new host take over a data directory whose host was killed, and recover its missions", async () => {
-    const dataDir = DataDir();
+  it("lets a new host take over a data directory whose host was killed, and recover its missions", async (context) => {
+      const scope = ScopeOf(context);
+    const dataDir = scope.DataDir("rainbase-fault-");
     const seeded = OpenStores(dataDir, "proc-seed");
     SeedMission(seeded.coordinator);
     StartAttempt(seeded.coordinator, T2, "a2", "w2");
