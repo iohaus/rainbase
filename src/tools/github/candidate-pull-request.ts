@@ -10,8 +10,9 @@ import {
   type ChangeStatus,
   type Mission,
   type Result,
+  SHA256Hex,
 } from "../../state/index.ts";
-import type { ToolHandlerOutcome, ToolRegistration } from "../gateway/index.ts";
+import type { ReconcileOutcome, ToolHandlerOutcome, ToolRegistration } from "../gateway/index.ts";
 import { CandidateBranchRef, RunGit, type GitCommandOptions } from "../git/index.ts";
 import type { GitHubClient, GitHubPullRequestSummary } from "./github-client.ts";
 
@@ -371,6 +372,52 @@ function AuthorizeBranchArgs(mission: Mission, args: CanonicalValue, actor: Acto
   return AuthorizeCandidateOperation(mission, actor, parsed.data.changeId, parsed.data.expectedHeadSha, `${BRANCH_REF_PREFIX}${parsed.data.branch}`, statuses);
 }
 
+function Unknown(note: string): ReconcileOutcome {
+  return { status: "unknown", note };
+}
+
+export async function ReconcilePush(repoDir: string, remote: CandidateRemote, branchRef: string, commit: string): Promise<ReconcileOutcome> {
+  const options = RemoteGitOptions(remote);
+  if (!options.ok) {
+    return Unknown(options.error.message);
+  }
+  const observed = await ReadRemoteSha(repoDir, remote, branchRef, options.value);
+  if (!observed.ok) {
+    return Unknown(`Remote branch could not be read: ${observed.error.message}`);
+  }
+  if (observed.value === commit) {
+    return { status: "reconciled", receiptDigest: SHA256Hex(`${branchRef}@${commit}`), note: "Remote branch holds the candidate commit" };
+  }
+  return { status: "failed", note: observed.value === null ? "Remote branch does not exist" : "Remote branch holds a different commit" };
+}
+
+async function ReconcilePullRequest(
+  client: GitHubClient,
+  remote: CandidateRemote,
+  branch: string,
+  expectedHeadSha: string,
+  wantDraft: boolean | null,
+): Promise<ReconcileOutcome> {
+  const found = await FindOpenPullRequest(client, remote, branch);
+  if (!found.ok) {
+    return Unknown(`Pull requests could not be listed: ${found.error.message}`);
+  }
+  if (found.value === null) {
+    return { status: "failed", note: "No open pull request exists for the candidate branch" };
+  }
+  if (found.value.headSha !== expectedHeadSha) {
+    return Unknown("The open pull request's head is not the candidate commit");
+  }
+  if (wantDraft !== null && found.value.draft !== wantDraft) {
+    return { status: "failed", note: wantDraft ? "Pull request is not a draft" : "Pull request is still a draft" };
+  }
+  return {
+    status: "reconciled",
+    receiptDigest: SHA256Hex(`${remote.owner}/${remote.repo}#${String(found.value.number)}@${found.value.headSha}:${String(found.value.draft)}`),
+    note: `Pull request #${String(found.value.number)} matches the requested state`,
+  };
+}
+
 function BranchInput(args: z.infer<typeof DraftArgsSchema>): EnsureDraftInput {
   return { branch: args.branch, title: args.title, body: args.body, expectedHeadSha: args.expectedHeadSha };
 }
@@ -405,6 +452,10 @@ export function CandidatePullRequestTools(
       }
       return AuthorizeCandidateOperation(mission, actor, parsed.data.changeId, parsed.data.commit, parsed.data.branchRef, PUBLISHABLE_STATUSES);
     },
+    Reconcile: async (args: CanonicalValue) => {
+      const parsed = PushArgsSchema.safeParse(args);
+      return parsed.success ? ReconcilePush(repoDir, remote, parsed.data.branchRef, parsed.data.commit) : Unknown("Recorded push arguments are invalid");
+    },
     Execute: async (args: CanonicalValue) => {
       const parsed = PushArgsSchema.safeParse(args);
       if (!parsed.success) {
@@ -421,6 +472,12 @@ export function CandidatePullRequestTools(
     mutatesExternalState: true,
     requiresApproval: false,
     Authorize: (mission: Mission, args: CanonicalValue, actor: Actor) => AuthorizeBranchArgs(mission, args, actor, PUBLISHABLE_STATUSES),
+    Reconcile: async (args: CanonicalValue) => {
+      const parsed = DraftArgsSchema.safeParse(args);
+      return parsed.success
+        ? ReconcilePullRequest(client, remote, parsed.data.branch, parsed.data.expectedHeadSha, null)
+        : Unknown("Recorded draft arguments are invalid");
+    },
     Execute: async (args: CanonicalValue) => {
       const parsed = DraftArgsSchema.safeParse(args);
       if (!parsed.success) {
@@ -437,6 +494,12 @@ export function CandidatePullRequestTools(
     mutatesExternalState: true,
     requiresApproval: false,
     Authorize: (mission: Mission, args: CanonicalValue, actor: Actor) => AuthorizeBranchArgs(mission, args, actor, PROMOTABLE_STATUSES),
+    Reconcile: async (args: CanonicalValue) => {
+      const parsed = DraftArgsSchema.safeParse(args);
+      return parsed.success
+        ? ReconcilePullRequest(client, remote, parsed.data.branch, parsed.data.expectedHeadSha, false)
+        : Unknown("Recorded ready-for-review arguments are invalid");
+    },
     Execute: async (args: CanonicalValue) => {
       const parsed = DraftArgsSchema.safeParse(args);
       if (!parsed.success) {

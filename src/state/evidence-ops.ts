@@ -1,3 +1,4 @@
+import { Canonicalize, type CanonicalValue } from "./canonical.ts";
 import type { ClockReading } from "./clock.ts";
 import { AppendMissionEvent, BuildMissionEvent, type MissionChange } from "./event-builder.ts";
 import type {
@@ -29,6 +30,20 @@ export interface BeginExternalOperationInput {
   readonly externalSystem: string;
   readonly requestDigest: Digest;
   readonly idempotencyKey: string;
+  readonly requestArgs?: CanonicalValue;
+}
+
+export const MAX_STORED_REQUEST_BYTES = 65_536;
+
+function StoredRequestArgs(args: CanonicalValue | undefined): CanonicalValue | null {
+  if (args === undefined) {
+    return null;
+  }
+  const serialized = Canonicalize(args);
+  if (!serialized.ok || Buffer.byteLength(serialized.value, "utf8") > MAX_STORED_REQUEST_BYTES) {
+    return null;
+  }
+  return args;
 }
 
 export function BeginExternalOperation(
@@ -70,6 +85,7 @@ export function BeginExternalOperation(
     externalSystem: input.externalSystem,
     requestDigest: input.requestDigest,
     idempotencyKey: input.idempotencyKey,
+    requestArgs: StoredRequestArgs(input.requestArgs),
     status: "requested",
     receiptDigest: null,
     note: null,

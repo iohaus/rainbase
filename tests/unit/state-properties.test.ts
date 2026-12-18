@@ -20,7 +20,7 @@ import {
   ReclaimExpiredLease,
   RecordElapsedTime,
   RecordStagedArtifact,
-  RecoverMissionSession,
+  RecoverMission,
   SHA256Hex,
   ValidateMissionConsistency,
   VerifyAttemptOutput,
@@ -31,6 +31,7 @@ import {
   type SourceSnapshot,
   type TaskDefinition,
 } from "../../src/state/index.ts";
+import { AllArtifactsVerified } from "../support/change-fixtures.ts";
 
 const HUMAN_ACTOR: Actor = { actorId: "joe", role: "human" };
 const COORDINATOR_ACTOR: Actor = { actorId: "rainbase-coordinator", role: "coordinator" };
@@ -299,7 +300,7 @@ describe("Randomized mission execution properties", () => {
             case "recover_session":
               incNum += 1;
               mono = 0;
-              outcome = RecoverMissionSession(mission, COORDINATOR_ACTOR, clock());
+              outcome = RecoverMission(mission, AllArtifactsVerified(mission), COORDINATOR_ACTOR, clock());
               break;
           }
 

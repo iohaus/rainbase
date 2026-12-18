@@ -10,6 +10,7 @@ export * from "./evidence-ops.ts";
 export * from "./ids.ts";
 export * from "./mission-ops.ts";
 export * from "./queries.ts";
+export * from "./recovery-ops.ts";
 export * from "./remediation-policy.ts";
 export * from "./result.ts";
 export * from "./task-ops.ts";

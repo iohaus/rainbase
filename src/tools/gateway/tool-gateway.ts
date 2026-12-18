@@ -17,6 +17,7 @@ import {
   type CanonicalValue,
   type Clock,
   type Digest,
+  type ExternalOperationRecord,
   type Mission,
   type MissionId,
   type OperationId,
@@ -71,7 +72,21 @@ export interface ToolRegistration<TOutput = unknown> {
   readonly approvalActionKind?: string;
   readonly timeoutMs?: number;
   Authorize?(mission: Mission, args: CanonicalValue, actor: Actor): Result<void>;
+  Reconcile?(args: CanonicalValue, operation: ExternalOperationRecord): Promise<ReconcileOutcome>;
   Execute(args: CanonicalValue, context: ToolExecutionContext): Promise<ToolHandlerOutcome<TOutput>>;
+}
+
+export type ReconcileOutcome =
+  | { readonly status: "reconciled"; readonly receiptDigest: Digest; readonly note: string }
+  | { readonly status: "failed"; readonly note: string }
+  | { readonly status: "unknown"; readonly note: string };
+
+export interface OperationReconciliation {
+  readonly operationId: OperationId;
+  readonly toolKind: string;
+  readonly previousStatus: string;
+  readonly outcome: "reconciled" | "failed" | "unknown";
+  readonly note: string;
 }
 
 export interface ToolInvocationRequest {
@@ -105,7 +120,6 @@ export class ToolGateway {
   private readonly clock: Clock;
   private readonly tools = new Map<string, ToolRegistration>();
   private readonly taskPolicies = new Map<string, TaskToolPolicy>();
-  private readonly callCounts = new Map<string, number>();
 
   constructor(coordinator: MissionCoordinator, clock: Clock) {
     this.coordinator = coordinator;
@@ -209,7 +223,7 @@ export class ToolGateway {
       );
     }
 
-    const priorCalls = this.callCounts.get(taskPolicyKey) ?? 0;
+    const priorCalls = Object.values(mission.externalOperations).filter((operation) => operation.taskId === request.taskId).length;
     if (priorCalls >= taskPolicy.maxToolCalls) {
       return this.AuditDenial(
         request,
@@ -305,14 +319,13 @@ export class ToolGateway {
         externalSystem: tool.externalSystem,
         requestDigest,
         idempotencyKey: operationKey,
+        requestArgs: request.args,
       },
       request.actor,
     );
     if (!begun.ok) {
       return this.AuditDenial(request, begun.error);
     }
-
-    this.callCounts.set(taskPolicyKey, priorCalls + 1);
 
     const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     const context: ToolExecutionContext = {
@@ -414,6 +427,57 @@ export class ToolGateway {
       receiptDigest,
       output: outcome.output as TOutput,
     });
+  }
+
+  async ReconcileOperations(missionId: MissionId, actor: Actor): Promise<Result<readonly OperationReconciliation[]>> {
+    const loaded = this.coordinator.InspectMission(missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const toolsByKind = new Map<string, ToolRegistration>();
+    for (const tool of this.tools.values()) {
+      toolsByKind.set(`${tool.name}@${tool.version}`, tool);
+    }
+    const pending = Object.values(loaded.value.externalOperations)
+      .filter((operation) => operation.status === "requested" || operation.status === "unknown")
+      .sort((left, right) => left.operationId.localeCompare(right.operationId));
+    const results: OperationReconciliation[] = [];
+    for (const operation of pending) {
+      const tool = toolsByKind.get(operation.kind);
+      let outcome: ReconcileOutcome;
+      if (tool?.Reconcile === undefined) {
+        outcome = { status: "unknown", note: `No reconciliation is available for ${operation.kind}` };
+      } else if (operation.requestArgs === null) {
+        outcome = { status: "unknown", note: "The operation's request arguments were not recorded" };
+      } else {
+        try {
+          outcome = await ExecuteWithTimeout(tool.Reconcile(operation.requestArgs, operation), tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
+        } catch (error: unknown) {
+          outcome = { status: "unknown", note: `Reconciliation did not complete: ${error instanceof Error ? error.message : "unknown"}` };
+        }
+      }
+      if (outcome.status !== "unknown" || operation.status === "requested") {
+        const settled = this.coordinator.SettleExternalOperation(
+          missionId,
+          operation.operationId,
+          outcome.status,
+          outcome.note,
+          outcome.status === "reconciled" ? outcome.receiptDigest : null,
+          actor,
+        );
+        if (!settled.ok) {
+          return settled;
+        }
+      }
+      results.push({
+        operationId: operation.operationId,
+        toolKind: operation.kind,
+        previousStatus: operation.status,
+        outcome: outcome.status,
+        note: outcome.note,
+      });
+    }
+    return Ok(results);
   }
 }
 

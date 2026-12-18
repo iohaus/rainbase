@@ -38,7 +38,7 @@ import {
   RecordElapsedTime,
   RecordHumanDecision,
   RecordStagedArtifact,
-  RecoverMissionSession,
+  RecoverMission,
   RevokeHumanDecision,
   SetFinalReport,
   SettleExternalOperation,
@@ -52,6 +52,7 @@ import {
   type SourceSnapshot,
   type TaskDefinition,
 } from "../../src/state/index.ts";
+import { AllArtifactsVerified } from "../support/change-fixtures.ts";
 
 const HUMAN_ACTOR: Actor = { actorId: "joe", role: "human" };
 const COORDINATOR_ACTOR: Actor = { actorId: "rainbase-coordinator", role: "coordinator" };
@@ -581,7 +582,7 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
     if (!ct1.ok) throw new Error(ct1.error.message);
     mission = ct1.value.mission;
 
-    const rec = RecoverMissionSession(mission, COORDINATOR_ACTOR, MakeClock(0, "proc-2"));
+    const rec = RecoverMission(mission, AllArtifactsVerified(mission), COORDINATOR_ACTOR, MakeClock(0, "proc-2"));
     if (!rec.ok) throw new Error(rec.error.message);
     mission = rec.value.mission;
     expect(mission.tasks[AsTaskId("t1")]?.status).toBe("committed");

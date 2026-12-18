@@ -42,7 +42,7 @@ import {
   RecordFinding,
   RecordHumanDecision,
   RecordStagedArtifact,
-  RecoverMissionSession,
+  RecoverMission,
   RejectCodeChange,
   RejectTaskAttempt,
   ResumeFromWaiting,
@@ -75,6 +75,8 @@ import {
   type MissionId,
   type OperationId,
   type RecordDecisionInput,
+  type RecoveryDecisions,
+  type RecoveryObservations,
   type Result,
   type SpecId,
   type TaskDefinition,
@@ -198,8 +200,21 @@ export class MissionCoordinator {
     return this.RunOnMission(missionId, (m) => RecordElapsedTime(m, actor, this.clock.Read()));
   }
 
-  RecoverMissionSession(missionId: MissionId, actor: Actor): Result<MissionChange> {
-    return this.RunOnMission(missionId, (m) => RecoverMissionSession(m, actor, this.clock.Read()));
+  RecoverMission(
+    missionId: MissionId,
+    observations: RecoveryObservations,
+    actor: Actor,
+  ): Result<MissionChange & { readonly decisions: RecoveryDecisions }> {
+    const loaded = this.ledger.LoadMission(missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const recovered = RecoverMission(loaded.value, observations, actor, this.clock.Read());
+    if (!recovered.ok) {
+      return recovered;
+    }
+    const committed = this.CommitAndProject(Ok({ mission: recovered.value.mission, event: recovered.value.event }));
+    return committed.ok ? recovered : committed;
   }
 
   AddSupportingTasks(missionId: MissionId, tasks: readonly TaskDefinition[], actor: Actor): Result<MissionChange> {
@@ -448,6 +463,14 @@ export class MissionCoordinator {
       }
       return Ok(AppendMissionEvent(m, built.value));
     });
+  }
+
+  VerifyLedgerIntegrity(): Result<void> {
+    return this.ledger.VerifyIntegrity();
+  }
+
+  CurrentIncarnation(): string {
+    return this.clock.processIncarnation;
   }
 
   VerifyArtifact(digest: Digest): Result<boolean> {

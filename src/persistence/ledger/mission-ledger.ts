@@ -48,6 +48,8 @@ import { LEDGER_MIGRATION_V1_SQL, LEDGER_SCHEMA_VERSION } from "./schema.ts";
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 const MAX_LIST_LIMIT = 1000;
 
+const MAX_REPORTED_INTEGRITY_ROWS = 20;
+
 export interface MissionSummary {
   readonly missionId: MissionId;
   readonly status: string;
@@ -672,6 +674,50 @@ export class MissionLedger {
     } catch (error: unknown) {
       return Err(
         MakeError("integrity_failure", "CORRUPT_MISSION_DATA", "Failed to reconstruct persisted mission", {
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  VerifyIntegrity(): Result<void> {
+    try {
+      const integrity = this.db.prepare("PRAGMA integrity_check").all() as { integrity_check?: string }[];
+      const integrityMessages = integrity.map((row) => row.integrity_check ?? "").filter((message) => message !== "ok");
+      if (integrityMessages.length > 0) {
+        return Err(
+          MakeError("integrity_failure", "LEDGER_INTEGRITY_CHECK_FAILED", "SQLite integrity check failed", {
+            messages: integrityMessages.slice(0, MAX_REPORTED_INTEGRITY_ROWS),
+          }),
+        );
+      }
+      const foreignKeys = this.db.prepare("PRAGMA foreign_key_check").all();
+      if (foreignKeys.length > 0) {
+        return Err(
+          MakeError("integrity_failure", "LEDGER_FOREIGN_KEY_VIOLATION", "Ledger has rows violating foreign keys", {
+            count: foreignKeys.length,
+          }),
+        );
+      }
+      const gaps = this.db
+        .prepare(
+          `SELECT mission_id, COUNT(*) AS event_count, MIN(sequence) AS first_sequence, MAX(sequence) AS last_sequence
+           FROM events GROUP BY mission_id
+           HAVING MIN(sequence) <> 1 OR MAX(sequence) <> COUNT(*)
+           ORDER BY mission_id ASC LIMIT ?`,
+        )
+        .all(MAX_REPORTED_INTEGRITY_ROWS) as { mission_id: string; event_count: number; first_sequence: number; last_sequence: number }[];
+      if (gaps.length > 0) {
+        return Err(
+          MakeError("integrity_failure", "EVENT_SEQUENCE_GAP", "Mission event sequences are not contiguous", {
+            missions: gaps.map((gap) => gap.mission_id),
+          }),
+        );
+      }
+      return Ok(undefined);
+    } catch (error: unknown) {
+      return Err(
+        MakeError("persistence_failure", "LEDGER_INTEGRITY_UNREADABLE", "Could not run ledger integrity checks", {
           reason: error instanceof Error ? error.message : "unknown",
         }),
       );

@@ -409,6 +409,8 @@ export class TirionWorker {
       requiresApproval: false,
       timeoutMs: this.config.timeoutMs + GATEWAY_TIMEOUT_MARGIN_MS,
       Authorize: AuthorizeTirionTask,
+      Reconcile: () =>
+        Promise.resolve({ status: "failed" as const, note: "A sandboxed coding-worker run has no external effect; a new attempt starts from a fresh workspace" }),
       Execute: async (args: CanonicalValue, context: ToolExecutionContext): Promise<ToolHandlerOutcome<TirionRunOutput>> => {
         const task = TirionTaskSchema.safeParse(args);
         if (!task.success) {

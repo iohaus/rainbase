@@ -31,6 +31,8 @@ import {
 const OMEGA_CORE_VERSION = "1.4.2";
 const DEFAULT_STALL_MARGIN_MS = 30_000;
 const RUNTIME_ACTOR: Actor = { actorId: "omega-runner", role: "runtime" };
+const UNFINISHED_RUN_STATUSES = ["queued", "running", "paused", "waiting_for_input"] as const;
+const MAX_LISTED_RUNS = 10_000;
 
 export interface OmegaRoleSpec {
   readonly id: string;
@@ -302,7 +304,7 @@ export class OmegaRunner {
     try {
       const record = await this.controller.submit(
         agentSpec,
-        { input: input.prompt },
+        { input: input.prompt, sessionId: `${input.missionId}/${input.attemptId}` },
         {
           ...(input.maxDurationMs !== undefined ? { maxDurationMs: input.maxDurationMs } : {}),
           metadata: {
@@ -399,6 +401,46 @@ export class OmegaRunner {
         reason,
       });
       return Ok(MapRunRecord(cancelled));
+    } catch (error: unknown) {
+      return Err(
+        MakeError("recoverable_external", "OMEGA_CANCEL_FAILED", "Failed to cancel Omega durable run", {
+          omegaRunId,
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  async ListUnfinishedRuns(): Promise<Result<readonly OmegaRunObservation[]>> {
+    if (this.closed) {
+      return Err(MakeError("persistence_failure", "OMEGA_RUNNER_CLOSED", "OmegaRunner is closed"));
+    }
+    try {
+      const runs: OmegaRunObservation[] = [];
+      for (const status of UNFINISHED_RUN_STATUSES) {
+        for (const record of await this.runStore.list(status)) {
+          runs.push(MapRunRecord(record));
+          if (runs.length > MAX_LISTED_RUNS) {
+            return Err(MakeError("resource_limit", "TOO_MANY_OMEGA_RUNS", `More than ${String(MAX_LISTED_RUNS)} unfinished Omega runs`));
+          }
+        }
+      }
+      return Ok(runs.sort((left, right) => left.omegaRunId.localeCompare(right.omegaRunId)));
+    } catch (error: unknown) {
+      return Err(
+        MakeError("persistence_failure", "OMEGA_LIST_FAILED", "Failed to list Omega durable runs", {
+          reason: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
+
+  async CancelForRecovery(omegaRunId: string, reason: string): Promise<Result<OmegaRunObservation>> {
+    if (this.closed) {
+      return Err(MakeError("persistence_failure", "OMEGA_RUNNER_CLOSED", "OmegaRunner is closed"));
+    }
+    try {
+      return Ok(MapRunRecord(await this.controller.cancel(omegaRunId, reason)));
     } catch (error: unknown) {
       return Err(
         MakeError("recoverable_external", "OMEGA_CANCEL_FAILED", "Failed to cancel Omega durable run", {

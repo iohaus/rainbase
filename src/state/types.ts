@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { TaskInputRef } from "./canonical.ts";
+import type { CanonicalValue, TaskInputRef } from "./canonical.ts";
 import type {
   ChangeCheckKind,
   DeclaredRisk,
@@ -410,6 +410,7 @@ export interface ExternalOperationRecord {
   readonly externalSystem: string;
   readonly requestDigest: Digest;
   readonly idempotencyKey: string;
+  readonly requestArgs: CanonicalValue | null;
   readonly status: OperationStatus;
   readonly receiptDigest: Digest | null;
   readonly note: string | null;

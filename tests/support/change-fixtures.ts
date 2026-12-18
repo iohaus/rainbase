@@ -27,6 +27,7 @@ import {
   type InitializeMissionInput,
   type Mission,
   type MissionChange,
+  type RecoveryObservations,
   type RemediationEnvelope,
   type Result,
   type RunPolicy,
@@ -230,5 +231,13 @@ export function MakeProposal(overrides: Partial<ChangeProposal> = {}): ChangePro
     remediationClass: "maintainability",
     declaredRisk: "low_bounded",
     ...overrides,
+  };
+}
+
+export function AllArtifactsVerified(mission: Mission): RecoveryObservations {
+  return {
+    artifactChecks: Object.values(mission.artifacts)
+      .filter((artifact) => artifact.status === "durable")
+      .map((artifact) => ({ artifactId: artifact.artifactId, status: "verified" as const })),
   };
 }

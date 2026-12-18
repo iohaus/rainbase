@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, resolve } from "node:path";
 import { ArtifactStore } from "../artifacts/artifact-store.ts";
 import { MissionCoordinator } from "../coordinator/mission-coordinator.ts";
+import { RecoveryReconciler, type MissionRecoveryReport } from "../coordinator/recovery-reconciler.ts";
 import { RunLogProjector } from "../events/run-log-projector.ts";
 import { MissionLedger } from "../persistence/ledger/mission-ledger.ts";
 import {
@@ -21,6 +22,7 @@ import type { ControlRequest, ControlResponse } from "./control-protocol.ts";
 import { DataDirLock } from "./data-dir-lock.ts";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const RECOVERY_ACTOR: Actor = { actorId: "rainbase-recovery", role: "coordinator" };
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
@@ -75,6 +77,7 @@ export class RainbaseHost {
   private readonly clock: Clock;
   private readonly authToken: string;
   private readonly server: Server;
+  recoveryReports: readonly MissionRecoveryReport[] = [];
   private closed = false;
 
   private constructor(
@@ -129,6 +132,13 @@ export class RainbaseHost {
         : { ledger: ledgerResult.value, artifacts: artifactStore, clock, runLog },
     );
 
+    const recovery = await new RecoveryReconciler({ coordinator, actor: RECOVERY_ACTOR }).RecoverAll();
+    if (!recovery.ok) {
+      ledgerResult.value.Close();
+      lockResult.value.Release();
+      return recovery;
+    }
+
     const socketPath = config.socketPath !== undefined ? resolve(config.socketPath) : join(dataDir, "rainbase.sock");
     if (existsSync(socketPath)) {
       unlinkSync(socketPath);
@@ -152,6 +162,7 @@ export class RainbaseHost {
       server,
     );
     holder.host = host;
+    host.recoveryReports = recovery.value;
 
     try {
       await new Promise<void>((resolveListen, rejectListen) => {

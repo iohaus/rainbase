@@ -20,7 +20,6 @@ import {
   TERMINAL_TASK_STATUSES,
   type Actor,
   type ArtifactRecord,
-  type AttemptRecord,
   type Mission,
   type MissionRevision,
   type PredecessorReference,
@@ -658,102 +657,6 @@ export function RecordElapsedTime(
       deltaMs: delta.value,
       continuousActiveMs: nextContinuous.value,
       totalElapsedMs: nextTotal.value,
-    },
-  });
-  if (!event.ok) {
-    return event;
-  }
-  return Ok(AppendMissionEvent(nextMission, event.value));
-}
-
-export function RecoverMissionSession(
-  mission: Mission,
-  actor: Actor,
-  newClock: ClockReading,
-): Result<MissionChange> {
-  if (newClock.processIncarnation === mission.session.incarnationId) {
-    return Err(
-      MakeError("invariant_violation", "REUSED_INCARNATION", "Recovery requires a fresh process incarnation ID"),
-    );
-  }
-
-  const nextTasks: Record<string, TaskRecord> = {};
-  const nextAttempts: Record<string, AttemptRecord> = { ...mission.attempts };
-  const nextWorkers: Record<string, WorkerRecord> = {};
-
-  for (const [taskId, task] of Object.entries(mission.tasks)) {
-    let nextFence = task.fenceCounter;
-    if (task.activeLease !== null) {
-      const bumped = CheckedAdd(task.fenceCounter, 1, "recoveryFenceBump");
-      if (!bumped.ok) {
-        return bumped;
-      }
-      nextFence = bumped.value;
-    }
-    nextTasks[taskId] = {
-      ...task,
-      fenceCounter: nextFence,
-      activeLease: null,
-    };
-  }
-
-  for (const [attemptId, attempt] of Object.entries(mission.attempts)) {
-    if (attempt.status === "running" || attempt.status === "output_verified") {
-      const hasUncertainOp = attempt.externalOperationIds.some((opId) => {
-        const op = mission.externalOperations[opId];
-        return op?.status === "requested" || op?.status === "unknown";
-      });
-      nextAttempts[attemptId] = {
-        ...attempt,
-        status: hasUncertainOp ? "uncertain" : "interrupted",
-        endedAtMonotonicMs: newClock.monotonicMs,
-      };
-      const task = nextTasks[attempt.taskId];
-      if (task?.status === "running") {
-        nextTasks[attempt.taskId] = hasUncertainOp
-          ? {
-              ...task,
-              status: "blocked",
-              blockReason: "Unresolved external operation after session interruption",
-            }
-          : {
-              ...task,
-              status: "retryable",
-            };
-      }
-    }
-  }
-
-  for (const [workerId, worker] of Object.entries(mission.workers)) {
-    nextWorkers[workerId] = {
-      ...worker,
-      status: worker.status === "busy" ? "lost" : worker.status,
-      activeAttemptId: null,
-    };
-  }
-
-  const nextMission: Mission = {
-    ...mission,
-    tasks: nextTasks,
-    attempts: nextAttempts,
-    workers: nextWorkers,
-    session: {
-      ...mission.session,
-      active: true,
-      incarnationId: newClock.processIncarnation,
-      clockSource: newClock.clockSource,
-      lastMonotonicMs: newClock.monotonicMs,
-      continuousActiveMs: 0,
-    },
-  };
-
-  const event = BuildMissionEvent(nextMission, actor, newClock, {
-    kind: "session_recovered",
-    previousStatus: mission.status,
-    nextStatus: mission.status,
-    details: {
-      priorIncarnationId: mission.session.incarnationId,
-      newIncarnationId: newClock.processIncarnation,
     },
   });
   if (!event.ok) {
