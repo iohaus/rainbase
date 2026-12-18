@@ -6,6 +6,7 @@ import { ArtifactStore } from "../artifacts/artifact-store.ts";
 import { MissionCoordinator } from "../coordinator/mission-coordinator.ts";
 import { RecoveryReconciler, type MissionRecoveryReport } from "../coordinator/recovery-reconciler.ts";
 import { RunLogProjector } from "../events/run-log-projector.ts";
+import { BackupScheduler, StateBackup, type BackupRun } from "../persistence/backup/state-backup.ts";
 import { MissionLedger } from "../persistence/ledger/mission-ledger.ts";
 import {
   CreateSystemMonotonicClock,
@@ -38,6 +39,13 @@ export interface RainbaseHostConfig {
   readonly socketPath?: string;
   readonly authToken: string;
   readonly clock?: Clock;
+  readonly backup?: HostBackupConfig;
+}
+
+export interface HostBackupConfig {
+  readonly backupRoot: string;
+  readonly intervalMs: number;
+  readonly retainGenerations: number;
 }
 
 function TokensMatch(expected: string, actual: string): boolean {
@@ -78,6 +86,8 @@ export class RainbaseHost {
   private readonly authToken: string;
   private readonly server: Server;
   recoveryReports: readonly MissionRecoveryReport[] = [];
+  readonly backupRuns: BackupRun[] = [];
+  private backupScheduler: BackupScheduler | null = null;
   private closed = false;
 
   private constructor(
@@ -163,6 +173,23 @@ export class RainbaseHost {
     );
     holder.host = host;
     host.recoveryReports = recovery.value;
+    if (config.backup !== undefined) {
+      const scheduler = BackupScheduler.Create(
+        new StateBackup({ dataDir, backupRoot: config.backup.backupRoot, retainGenerations: config.backup.retainGenerations }),
+        config.backup.intervalMs,
+        (run) => {
+          host.backupRuns.push(run);
+        },
+      );
+      if (!scheduler.ok) {
+        ledgerResult.value.Close();
+        lockResult.value.Release();
+        return scheduler;
+      }
+      await scheduler.value.RunNow();
+      scheduler.value.Start();
+      host.backupScheduler = scheduler.value;
+    }
 
     try {
       await new Promise<void>((resolveListen, rejectListen) => {
@@ -420,6 +447,10 @@ export class RainbaseHost {
         resolveClose();
       });
     });
+    if (this.backupScheduler !== null) {
+      await this.backupScheduler.Stop();
+      await this.backupScheduler.RunNow();
+    }
     if (existsSync(this.socketPath)) {
       unlinkSync(this.socketPath);
     }
