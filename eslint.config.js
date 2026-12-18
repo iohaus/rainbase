@@ -29,6 +29,8 @@ export default defineConfig(
       "src/scheduler/**/*.ts",
       "src/coordinator/**/*.ts",
       "src/tools/**/*.ts",
+      "src/runtime/**/*.ts",
+      "src/agents/**/*.ts",
     ],
     rules: {
       "no-restricted-imports": [
@@ -38,6 +40,23 @@ export default defineConfig(
             {
               group: ["**/host/*", "**/host/**", "**/client/*", "**/client/**"],
               message: "Engine modules must not import host or client code.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/**/*.ts"],
+    ignores: ["src/runtime/omega/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@future-agi/omega-*"],
+              message: "Omega SDK imports must stay isolated inside src/runtime/omega/.",
             },
           ],
         },
