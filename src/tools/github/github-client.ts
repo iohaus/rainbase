@@ -32,8 +32,11 @@ const GitHubIssueSchema = z.object({
 
 const GitHubPullRequestSchema = z.object({
   number: z.number().int().positive(),
+  node_id: z.string().min(1),
   title: z.string(),
   state: z.string(),
+  draft: z.boolean().optional(),
+  body: z.string().nullable().optional(),
   html_url: z.url(),
   head: z.object({
     ref: z.string(),
@@ -42,6 +45,14 @@ const GitHubPullRequestSchema = z.object({
   base: z.object({
     ref: z.string(),
     sha: z.string().regex(/^[a-f0-9]{40}$/),
+  }),
+});
+
+const GitHubReadyForReviewSchema = z.object({
+  data: z.object({
+    markPullRequestReadyForReview: z.object({
+      pullRequest: z.object({ id: z.string().min(1), isDraft: z.boolean() }),
+    }),
   }),
 });
 
@@ -62,8 +73,10 @@ export interface GitHubIssueSummary {
 
 export interface GitHubPullRequestSummary {
   readonly number: number;
+  readonly nodeId: string;
   readonly title: string;
   readonly state: string;
+  readonly draft: boolean;
   readonly htmlUrl: string;
   readonly headRef: string;
   readonly headSha: string;
@@ -109,7 +122,15 @@ export class GitHubClient {
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
-  private async FetchJson(path: string): Promise<Result<{ readonly json: unknown; readonly rawDigest: Digest }>> {
+  private FetchJson(path: string): Promise<Result<{ readonly json: unknown; readonly rawDigest: Digest }>> {
+    return this.RequestJson("GET", path, undefined);
+  }
+
+  private async RequestJson(
+    method: "GET" | "POST" | "PATCH",
+    path: string,
+    body: unknown,
+  ): Promise<Result<{ readonly json: unknown; readonly rawDigest: Digest }>> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
       accept: "application/vnd.github+json",
@@ -118,18 +139,24 @@ export class GitHubClient {
     if (this.token !== undefined && this.token.trim().length > 0) {
       headers["authorization"] = `Bearer ${this.token}`;
     }
+    if (body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
 
     let response: Response;
     try {
       response = await this.fetchFn(url, {
-        method: "GET",
+        method,
         headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: "error",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error: unknown) {
       return Err(
-        MakeError("recoverable_external", "GITHUB_NETWORK_ERROR", "GitHub API request failed", {
+        MakeError(method === "GET" ? "recoverable_external" : "unknown_external", "GITHUB_NETWORK_ERROR", "GitHub API request failed", {
           url,
+          method,
           reason: error instanceof Error ? error.message : "unknown",
         }),
       );
@@ -218,7 +245,12 @@ export class GitHubClient {
   async ListPullRequests(
     owner: string,
     repo: string,
-    options: { readonly state?: "open" | "closed" | "all"; readonly maxPages?: number; readonly perPage?: number } = {},
+    options: {
+      readonly state?: "open" | "closed" | "all";
+      readonly maxPages?: number;
+      readonly perPage?: number;
+      readonly head?: string;
+    } = {},
   ): Promise<Result<{ readonly pullRequests: readonly GitHubPullRequestSummary[]; readonly rawDigests: readonly Digest[] }>> {
     const state = options.state ?? "open";
     const maxPages = Math.min(Math.max(1, options.maxPages ?? 1), MAX_PAGES);
@@ -227,7 +259,8 @@ export class GitHubClient {
     const rawDigests: Digest[] = [];
 
     for (let page = 1; page <= maxPages; page += 1) {
-      const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${state}&per_page=${String(perPage)}&page=${String(page)}`;
+      const headFilter = options.head !== undefined ? `&head=${encodeURIComponent(options.head)}` : "";
+      const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${state}${headFilter}&per_page=${String(perPage)}&page=${String(page)}`;
       const fetched = await this.FetchJson(path);
       if (!fetched.ok) {
         return fetched;
@@ -240,8 +273,10 @@ export class GitHubClient {
       for (const item of parsed.data) {
         pullRequests.push({
           number: item.number,
+          nodeId: item.node_id,
           title: item.title,
           state: item.state,
+          draft: item.draft ?? false,
           htmlUrl: item.html_url,
           headRef: item.head.ref,
           headSha: item.head.sha,
@@ -255,5 +290,73 @@ export class GitHubClient {
     }
 
     return Ok({ pullRequests, rawDigests });
+  }
+
+  private ParsePullRequest(json: unknown): Result<GitHubPullRequestSummary> {
+    const parsed = GitHubPullRequestSchema.safeParse(json);
+    if (!parsed.success) {
+      return Err(MakeError("integrity_failure", "GITHUB_SCHEMA_MISMATCH", "GitHub pull request payload failed validation"));
+    }
+    return Ok({
+      number: parsed.data.number,
+      nodeId: parsed.data.node_id,
+      title: parsed.data.title,
+      state: parsed.data.state,
+      draft: parsed.data.draft ?? false,
+      htmlUrl: parsed.data.html_url,
+      headRef: parsed.data.head.ref,
+      headSha: parsed.data.head.sha,
+      baseRef: parsed.data.base.ref,
+      baseSha: parsed.data.base.sha,
+    });
+  }
+
+  async CreateDraftPullRequest(
+    owner: string,
+    repo: string,
+    input: { readonly title: string; readonly head: string; readonly base: string; readonly body: string },
+  ): Promise<Result<GitHubPullRequestSummary>> {
+    const sent = await this.RequestJson("POST", `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
+      title: input.title,
+      head: input.head,
+      base: input.base,
+      body: input.body,
+      draft: true,
+      maintainer_can_modify: false,
+    });
+    return sent.ok ? this.ParsePullRequest(sent.value.json) : sent;
+  }
+
+  async UpdatePullRequestText(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    input: { readonly title: string; readonly body: string },
+  ): Promise<Result<GitHubPullRequestSummary>> {
+    const sent = await this.RequestJson(
+      "PATCH",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${String(pullNumber)}`,
+      { title: input.title, body: input.body },
+    );
+    return sent.ok ? this.ParsePullRequest(sent.value.json) : sent;
+  }
+
+  async MarkReadyForReview(pullRequestNodeId: string): Promise<Result<{ readonly draft: boolean }>> {
+    const sent = await this.RequestJson("POST", "/graphql", {
+      query:
+        "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }",
+      variables: { id: pullRequestNodeId },
+    });
+    if (!sent.ok) {
+      return sent;
+    }
+    const parsed = GitHubReadyForReviewSchema.safeParse(sent.value.json);
+    if (!parsed.success) {
+      return Err(MakeError("unknown_external", "GITHUB_GRAPHQL_UNEXPECTED", "GitHub did not confirm the ready-for-review change"));
+    }
+    if (parsed.data.data.markPullRequestReadyForReview.pullRequest.id !== pullRequestNodeId) {
+      return Err(MakeError("integrity_failure", "GITHUB_GRAPHQL_WRONG_PULL_REQUEST", "GitHub confirmed a different pull request"));
+    }
+    return Ok({ draft: parsed.data.data.markPullRequestReadyForReview.pullRequest.isDraft });
   }
 }

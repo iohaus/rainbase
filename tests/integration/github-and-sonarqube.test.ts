@@ -145,6 +145,7 @@ describe("GitHubClient", () => {
           JsonResponse([
             {
               number: 2,
+              node_id: "PR_kwDOexample2",
               title: "Fix bug",
               state: "open",
               html_url: "https://github.com/org/app/pull/2",
