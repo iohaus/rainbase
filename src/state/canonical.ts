@@ -49,7 +49,7 @@ function SerializeCanonical(value: CanonicalValue, depth: number): Result<string
     return Ok(`[${encodedItems.join(",")}]`);
   }
   const record = value as Readonly<Record<string, CanonicalValue>>;
-  const sortedKeys = Object.keys(record).sort();
+  const sortedKeys = Object.keys(record).sort((left, right) => left.localeCompare(right));
   const encodedEntries: string[] = [];
   for (const key of sortedKeys) {
     const entryValue = record[key];

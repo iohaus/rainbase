@@ -233,14 +233,14 @@ export class ArtifactStore {
 
   FindOrphans(referencedDigests: ReadonlySet<string>): Result<readonly Digest[]> {
     const orphans: Digest[] = [];
-    const prefixes = readdirSync(this.objectsDir).sort();
+    const prefixes = readdirSync(this.objectsDir).sort((left, right) => left.localeCompare(right));
     for (const prefix of prefixes) {
       const prefixDir = join(this.objectsDir, prefix);
       const stat = lstatSync(prefixDir);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         continue;
       }
-      const entries = readdirSync(prefixDir).sort();
+      const entries = readdirSync(prefixDir).sort((left, right) => left.localeCompare(right));
       for (const entry of entries) {
         const parsed = ParseDigest(entry);
         if (!parsed.ok) {

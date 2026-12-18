@@ -53,8 +53,8 @@ export function CheckApprovalValidity(
   if (approval.scopeDigest !== expectedScopeDigest) {
     return Err(MakeError("authorization_violation", "APPROVAL_SCOPE_MISMATCH", "Approval scope digest does not match"));
   }
-  const actualTargets = [...approval.targetRefs].sort();
-  const wantedTargets = [...expectedTargets].sort();
+  const actualTargets = [...approval.targetRefs].sort((left, right) => left.localeCompare(right));
+  const wantedTargets = [...expectedTargets].sort((left, right) => left.localeCompare(right));
   if (actualTargets.length !== wantedTargets.length || actualTargets.some((t, i) => t !== wantedTargets[i])) {
     return Err(MakeError("authorization_violation", "APPROVAL_TARGET_MISMATCH", "Approval target references do not match"));
   }

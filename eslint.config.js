@@ -28,6 +28,7 @@ export default defineConfig(
       "src/events/**/*.ts",
       "src/scheduler/**/*.ts",
       "src/coordinator/**/*.ts",
+      "src/tools/**/*.ts",
     ],
     rules: {
       "no-restricted-imports": [

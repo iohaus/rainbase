@@ -127,7 +127,7 @@ export function IsRunningUnattended(mission: Mission): boolean {
 export function ContainsDependencyCycle(tasks: Readonly<Record<string, TaskDefinition>>): boolean {
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const taskIds = Object.keys(tasks).sort();
+  const taskIds = Object.keys(tasks).sort((left, right) => left.localeCompare(right));
 
   function Visit(taskId: string): boolean {
     if (visiting.has(taskId)) {

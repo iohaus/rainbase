@@ -5,8 +5,11 @@ import { SelectNextSchedulableAssignments, type ScheduledAssignment } from "../s
 import {
   ActivePolicy,
   AddSupportingTasks,
+  AppendMissionEvent,
   ApplyMissionRevision,
+  BeginExternalOperation,
   BeginTaskAttempt,
+  BuildMissionEvent,
   CancelMission,
   ClearMissionBlock,
   ClearTaskBlock,
@@ -28,6 +31,7 @@ import {
   OpenApprovalRequest,
   ReclaimExpiredLease,
   RecordElapsedTime,
+  RecordExternalReceipt,
   RecordHumanDecision,
   RecordStagedArtifact,
   RecoverMissionSession,
@@ -35,6 +39,7 @@ import {
   ResumeFromWaiting,
   RevokeHumanDecision,
   SetFinalReport,
+  SettleExternalOperation,
   SuspendMission,
   VerifyAttemptOutput,
   type Actor,
@@ -45,6 +50,7 @@ import {
   type ArtifactId,
   type AttemptId,
   type BeginAttemptInput,
+  type BeginExternalOperationInput,
   type Clock,
   type Digest,
   type InitializeMissionInput,
@@ -52,6 +58,7 @@ import {
   type MissionChange,
   type MissionEvent,
   type MissionId,
+  type OperationId,
   type RecordDecisionInput,
   type Result,
   type SpecId,
@@ -336,6 +343,60 @@ export class MissionCoordinator {
 
   ApplyMissionRevision(missionId: MissionId, input: ApplyRevisionInput, actor: Actor): Result<MissionChange> {
     return this.RunOnMission(missionId, (m) => ApplyMissionRevision(m, input, actor, this.clock.Read()));
+  }
+
+  BeginExternalOperation(
+    missionId: MissionId,
+    input: BeginExternalOperationInput,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => BeginExternalOperation(m, input, actor, this.clock.Read()));
+  }
+
+  RecordExternalReceipt(
+    missionId: MissionId,
+    operationId: OperationId,
+    receiptDigest: Digest,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => RecordExternalReceipt(m, operationId, receiptDigest, actor, this.clock.Read()));
+  }
+
+  SettleExternalOperation(
+    missionId: MissionId,
+    operationId: OperationId,
+    outcome: "reconciled" | "unknown" | "failed",
+    note: string,
+    receiptDigest: Digest | null,
+    actor: Actor,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) =>
+      SettleExternalOperation(m, operationId, outcome, note, receiptDigest, actor, this.clock.Read()),
+    );
+  }
+
+  RecordAuditEvent(
+    missionId: MissionId,
+    actor: Actor,
+    kind: string,
+    taskId: TaskId | null,
+    attemptId: AttemptId | null,
+    details: Readonly<Record<string, unknown>>,
+  ): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => {
+      const built = BuildMissionEvent(m, actor, this.clock.Read(), {
+        kind,
+        taskId,
+        attemptId,
+        previousStatus: m.status,
+        nextStatus: m.status,
+        details,
+      });
+      if (!built.ok) {
+        return built;
+      }
+      return Ok(AppendMissionEvent(m, built.value));
+    });
   }
 
   VerifyArtifact(digest: Digest): Result<boolean> {
