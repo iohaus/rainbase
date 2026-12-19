@@ -293,6 +293,9 @@ describe.concurrent("Crash at each ledger and artifact commit boundary", { timeo
     seeded.Close();
 
     const child = spawn(process.execPath, [DRIVER, "host_holding_lock", dataDir], { stdio: "ignore", env: CHILD_ENV });
+    scope.Defer(() => {
+      child.kill("SIGKILL");
+    });
     for (let attempt = 0; attempt < CHILD_HOST_READY_POLLS && !existsSync(join(dataDir, "host-ready")); attempt += 1) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 25));
     }
