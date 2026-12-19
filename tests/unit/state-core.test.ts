@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AddSupportingTasks,
+  ActivePolicy,
   ApplyMissionRevision,
   AsApprovalId,
   AsApprovalRequestId,
@@ -23,7 +24,6 @@ import {
   CheckedSub,
   CommitTaskOutcome,
   ComputeMonotonicDeltaMs,
-  ComputeScopeDigest,
   ComputeTaskKey,
   FailMission,
   FinalizeArtifact,
@@ -37,6 +37,7 @@ import {
   ReclaimExpiredLease,
   RecordElapsedTime,
   RecordHumanDecision,
+  RevisionApprovalScopeFor,
   RecordStagedArtifact,
   RecoverMission,
   RevokeHumanDecision,
@@ -285,8 +286,25 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
 
   it("rejects approval replay, non-human approval decisions, and revision of finished missions", () => {
     let mission = CreateBaseMission();
-    const scopeDigest = ComputeScopeDigest({ revisionId: "rev-2", requiredTaskIds: ["t1"] });
-    if (!scopeDigest.ok) throw new Error(scopeDigest.error.message);
+    const nextRevision = {
+      revisionId: AsMissionRevisionId("rev-2"),
+      missionId: mission.missionId,
+      parentRevisionId: AsMissionRevisionId("rev-1"),
+      objective: "Narrowed scope",
+      targetRule: "pinned-main",
+      requiredTaskIds: [AsTaskId("t1")],
+      requiredPropertyIds: [],
+      policyId: AsPolicyId("pol-1"),
+      crewConfigDigest: SHA256Hex("crew-v1"),
+      createdBy: HUMAN_ACTOR,
+      approvalId: AsApprovalId("app-1"),
+      priorEvidenceNote: "Prior rev-1 artifacts remain applicable",
+      createdAtUtc: "2026-12-18T10:01:00.000Z",
+    };
+    const policy = ActivePolicy(mission);
+    if (policy === undefined) throw new Error("fixture policy missing");
+    const scope = RevisionApprovalScopeFor(nextRevision, policy);
+    if (!scope.ok) throw new Error(scope.error.message);
 
     const req = OpenApprovalRequest(
       mission,
@@ -295,9 +313,9 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
         missionId: mission.missionId,
         revisionId: mission.currentRevisionId,
         requestedBy: AGENT_ACTOR,
-        actionKind: "mission_revision",
-        scopeDigest: scopeDigest.value,
-        targetRefs: ["rev-2"],
+        actionKind: scope.value.actionKind,
+        scopeDigest: scope.value.scopeDigest,
+        targetRefs: scope.value.targetRefs,
         rationale: "Narrow scope to t1",
         blocking: true,
         singleUse: true,
@@ -342,22 +360,7 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
     const revised = ApplyMissionRevision(
       mission,
       {
-        nextRevision: {
-          revisionId: AsMissionRevisionId("rev-2"),
-          missionId: mission.missionId,
-          parentRevisionId: AsMissionRevisionId("rev-1"),
-          objective: "Narrowed scope",
-          targetRule: "pinned-main",
-          requiredTaskIds: [AsTaskId("t1")],
-          requiredPropertyIds: [],
-          policyId: AsPolicyId("pol-1"),
-          crewConfigDigest: SHA256Hex("crew-v1"),
-          createdBy: HUMAN_ACTOR,
-          approvalId: AsApprovalId("app-1"),
-          priorEvidenceNote: "Prior rev-1 artifacts remain applicable",
-          createdAtUtc: "2026-12-18T10:01:00.000Z",
-        },
-        revisionScopeDigest: scopeDigest.value,
+        nextRevision,
         approvalId: AsApprovalId("app-1"),
       },
       HUMAN_ACTOR,
@@ -384,7 +387,6 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
           priorEvidenceNote: "Replayed",
           createdAtUtc: "2026-12-18T10:02:00.000Z",
         },
-        revisionScopeDigest: scopeDigest.value,
         approvalId: AsApprovalId("app-1"),
       },
       HUMAN_ACTOR,

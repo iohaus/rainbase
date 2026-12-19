@@ -1,3 +1,5 @@
+import { CheckTaskBudgetWithinPolicy, ValidatePolicy } from "./budgets.ts";
+import { ComputeScopeDigest, type CanonicalValue } from "./canonical.ts";
 import type { ClockReading } from "./clock.ts";
 import { AppendMissionEvent, BuildMissionEvent, type MissionChange } from "./event-builder.ts";
 import {
@@ -9,6 +11,7 @@ import {
   type EventId,
 } from "./ids.ts";
 import { ActivePolicy, ContainsDependencyCycle, IsMissionFinished } from "./queries.ts";
+import { ComputeEnvelopeDigest } from "./remediation-policy.ts";
 import { Err, MakeError, Ok, type Result } from "./result.ts";
 import type {
   Actor,
@@ -21,6 +24,15 @@ import type {
   MissionRevision,
   RunPolicy,
 } from "./types.ts";
+import { TERMINAL_TASK_STATUSES } from "./types.ts";
+
+export const MISSION_REVISION_ACTION = "mission_revision";
+
+export interface ApprovalScope {
+  readonly actionKind: string;
+  readonly scopeDigest: Digest;
+  readonly targetRefs: readonly string[];
+}
 
 export function CheckApprovalValidity(
   mission: Mission,
@@ -240,9 +252,72 @@ export function RevokeHumanDecision(
 
 export interface ApplyRevisionInput {
   readonly nextRevision: MissionRevision;
-  readonly revisionScopeDigest: Digest;
   readonly approvalId: ApprovalId;
   readonly newPolicy?: RunPolicy;
+}
+
+export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunPolicy): Result<ApprovalScope> {
+  const envelopeDigest = policy.remediation === null ? null : ComputeEnvelopeDigest(policy.remediation);
+  if (envelopeDigest !== null && !envelopeDigest.ok) {
+    return envelopeDigest;
+  }
+  const canonicalPolicy: CanonicalValue = {
+    allowDynamicPlanning: policy.allowDynamicPlanning,
+    allowedMediaTypes: [...policy.allowedMediaTypes],
+    artifactLimit: policy.artifactLimit,
+    checkerCpuLimit: policy.checkerCpuLimit,
+    checkerMemoryMb: policy.checkerMemoryMb,
+    checkerTimeoutMs: policy.checkerTimeoutMs,
+    delegationLimit: policy.delegationLimit,
+    evidenceRuleSet: policy.evidenceRuleSet,
+    maxArtifactBytes: policy.maxArtifactBytes,
+    maxEvidenceGapSeconds: policy.maxEvidenceGapSeconds,
+    missionDeadlineMs: policy.missionDeadlineMs,
+    networkScope: [...policy.networkScope],
+    policyId: policy.policyId,
+    remediationEnvelopeDigest: envelopeDigest === null ? null : envelopeDigest.value,
+    retryLimit: policy.retryLimit,
+    taskTimeoutMs: policy.taskTimeoutMs,
+    tokenBudget: policy.tokenBudget,
+    workerLimit: policy.workerLimit,
+    writeScope: [...policy.writeScope],
+  };
+  const canonicalRevision: CanonicalValue = {
+    createdAtUtc: revision.createdAtUtc,
+    createdBy: { actorId: revision.createdBy.actorId, role: revision.createdBy.role },
+    crewConfigDigest: revision.crewConfigDigest,
+    missionId: revision.missionId,
+    objective: revision.objective,
+    parentRevisionId: revision.parentRevisionId,
+    policyId: revision.policyId,
+    priorEvidenceNote: revision.priorEvidenceNote,
+    requiredPropertyIds: [...revision.requiredPropertyIds],
+    requiredTaskIds: [...revision.requiredTaskIds],
+    revisionId: revision.revisionId,
+    targetRule: revision.targetRule,
+  };
+  const digest = ComputeScopeDigest({ policy: canonicalPolicy, revision: canonicalRevision });
+  if (!digest.ok) {
+    return digest;
+  }
+  return Ok({ actionKind: MISSION_REVISION_ACTION, scopeDigest: digest.value, targetRefs: [revision.revisionId] });
+}
+
+function ResolveRevisionPolicy(mission: Mission, revision: MissionRevision, newPolicy: RunPolicy | undefined): Result<RunPolicy> {
+  if (newPolicy === undefined) {
+    const existing = mission.policies[revision.policyId];
+    if (existing === undefined) {
+      return Err(MakeError("invalid_input", "UNKNOWN_POLICY", `Policy ${revision.policyId} does not exist`));
+    }
+    return Ok(existing);
+  }
+  if (mission.policies[newPolicy.policyId] !== undefined) {
+    return Err(MakeError("invalid_input", "DUPLICATE_POLICY_ID", `Policy ${newPolicy.policyId} already exists and cannot be replaced`));
+  }
+  if (revision.policyId !== newPolicy.policyId) {
+    return Err(MakeError("invalid_input", "POLICY_MISMATCH", "A new policy must be the policy the revision selects"));
+  }
+  return ValidatePolicy(newPolicy);
 }
 
 export function ApplyMissionRevision(
@@ -272,25 +347,28 @@ export function ApplyMissionRevision(
     return Err(MakeError("invalid_input", "MISSING_PRIOR_EVIDENCE_NOTE", "Revision requires explicit priorEvidenceNote"));
   }
 
-  const approvalCheck = CheckApprovalValidity(
-    mission,
-    input.approvalId,
-    "mission_revision",
-    input.revisionScopeDigest,
-    [nextRevision.revisionId],
-    clock,
-  );
+  const policy = ResolveRevisionPolicy(mission, nextRevision, input.newPolicy);
+  if (!policy.ok) {
+    return policy;
+  }
+  for (const task of Object.values(mission.tasks)) {
+    if (TERMINAL_TASK_STATUSES.has(task.status)) {
+      continue;
+    }
+    const withinPolicy = CheckTaskBudgetWithinPolicy(task.budget, policy.value);
+    if (!withinPolicy.ok) {
+      return withinPolicy;
+    }
+  }
+  const scope = RevisionApprovalScopeFor(nextRevision, policy.value);
+  if (!scope.ok) {
+    return scope;
+  }
+  const approvalCheck = CheckApprovalValidity(mission, input.approvalId, scope.value.actionKind, scope.value.scopeDigest, scope.value.targetRefs, clock);
   if (!approvalCheck.ok) {
     return approvalCheck;
   }
-
-  const nextPolicies: Record<string, RunPolicy> = { ...mission.policies };
-  if (input.newPolicy !== undefined) {
-    nextPolicies[input.newPolicy.policyId] = input.newPolicy;
-  }
-  if (nextPolicies[nextRevision.policyId] === undefined) {
-    return Err(MakeError("invalid_input", "UNKNOWN_POLICY", `Policy ${nextRevision.policyId} does not exist`));
-  }
+  const nextPolicies: Readonly<Record<string, RunPolicy>> = { ...mission.policies, [policy.value.policyId]: policy.value };
 
   for (const taskId of nextRevision.requiredTaskIds) {
     if (mission.tasks[taskId] === undefined) {
@@ -322,7 +400,7 @@ export function ApplyMissionRevision(
       parentRevisionId: mission.currentRevisionId,
       newRevisionId: nextRevision.revisionId,
       priorEvidenceNote: nextRevision.priorEvidenceNote,
-      revisionScopeDigest: input.revisionScopeDigest,
+      revisionScopeDigest: scope.value.scopeDigest,
     },
   });
   if (!eventResult.ok) {
@@ -333,7 +411,7 @@ export function ApplyMissionRevision(
     useId: AsApprovalUseId(`${input.approvalId}:use:${eventResult.value.eventId}`),
     approvalId: input.approvalId,
     eventId: eventResult.value.eventId,
-    actionDigest: input.revisionScopeDigest,
+    actionDigest: scope.value.scopeDigest,
     consumedAtUtc: clock.wallClockUtc,
   };
   const finalMission: Mission = {
