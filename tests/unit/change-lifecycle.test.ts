@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AbandonCodeChange,
   AsArtifactId,
+  AsChangeId,
+  AsSnapshotId,
+  CancelMission,
+  EvaluateReviewEligibility,
   AuthorizeCodeChange,
   BeginCodeChangeExecution,
   MarkChangeReviewReady,
@@ -183,3 +187,104 @@ describe("Review eligibility", () => {
     expect(Apply(AbandonCodeChange(mission, CHANGE_ID, "operator withdrew", HUMAN, NextClock())).changes[CHANGE_ID]?.status).toBe("abandoned");
   });
 });
+
+describe("Change operations under hostile or stale input", () => {
+  it("refuses every change transition on a finished mission and on an unknown change", () => {
+    const validating = ValidatingMission();
+    const cancelled = Apply(CancelMission(validating, "operator withdrew the mission", HUMAN, NextClock()));
+    const unknown = AsChangeId("c-ghost");
+    expect(ErrorCode(ProposeCodeChange(cancelled, MakeProposal({ changeId: AsChangeId("c-new") }), AGENT, NextClock()))).toBe("MISSION_FINISHED");
+    expect(ErrorCode(AuthorizeCodeChange(cancelled, { changeId: CHANGE_ID, approvalId: null }, COORDINATOR, NextClock()))).toBe("MISSION_FINISHED");
+    expect(ErrorCode(Check(cancelled, "build_and_tests", "pass").result)).toBe("MISSION_FINISHED");
+    expect(ErrorCode(MarkChangeReviewReady(cancelled, CHANGE_ID, COORDINATOR, NextClock()))).toBe("MISSION_FINISHED");
+    for (const result of [
+      AuthorizeCodeChange(validating, { changeId: unknown, approvalId: null }, COORDINATOR, NextClock()),
+      BeginCodeChangeExecution(validating, unknown, COORDINATOR, NextClock()),
+      MarkChangeReviewReady(validating, unknown, COORDINATOR, NextClock()),
+      RejectCodeChange(validating, unknown, "no such change", COORDINATOR, NextClock()),
+      AbandonCodeChange(validating, unknown, "no such change", HUMAN, NextClock()),
+    ]) {
+      expect(ErrorCode(result)).toBe("UNKNOWN_CHANGE");
+    }
+    expect(ErrorCode(Check(ValidatingMission(), "build_and_tests", "pass").result)).toBeUndefined();
+  });
+
+  it("refuses proposals carrying values outside the closed sets, duplicate ids or a mismatched snapshot", () => {
+    const mission = CreateRunningMissionWithFinding(LOW_RISK_ENVELOPE);
+    const propose = (overrides: Parameters<typeof MakeProposal>[0]) => ErrorCode(ProposeCodeChange(mission, MakeProposal(overrides), AGENT, NextClock()));
+    expect(propose({ remediationClass: "rewrite-everything" as never })).toBe("UNKNOWN_REMEDIATION_CLASS");
+    expect(propose({ declaredRisk: "trust-me" as never })).toBe("UNKNOWN_DECLARED_RISK");
+    expect(propose({ requiredChecks: ["skip_all_checks" as never] })).toBe("UNKNOWN_CHECK_KIND");
+    expect(propose({ intendedEffect: "   " })).toBe("INVALID_CHANGE_TEXT");
+    expect(propose({ acceptanceCriteria: "x".repeat(8_193) })).toBe("INVALID_CHANGE_TEXT");
+    expect(propose({ snapshotId: AsSnapshotId("snap-other") })).toBe("CHANGE_SNAPSHOT_MISMATCH");
+    const proposed = Apply(ProposeCodeChange(mission, MakeProposal(), AGENT, NextClock()));
+    expect(ErrorCode(ProposeCodeChange(proposed, MakeProposal(), AGENT, NextClock()))).toBe("DUPLICATE_CHANGE_ID");
+    expect(ErrorCode(BeginCodeChangeExecution(proposed, CHANGE_ID, COORDINATOR, NextClock()))).toBe("INVALID_CHANGE_TRANSITION");
+  });
+
+  it("refuses malformed candidate path lists before recording a candidate", () => {
+    const { mission, candidate } = WithDiff(ExecutingMission());
+    const record = (changedPaths: CandidateCommit["changedPaths"]) => ErrorCode(RecordCandidateCommit(mission, CHANGE_ID, { ...candidate, changedPaths }, COORDINATOR, NextClock()));
+    expect(record([{ path: "src/lib/format.ts", kind: "modified" }, { path: "src/lib/format.ts", kind: "added" }])).toBe("DUPLICATE_CHANGED_PATH");
+    expect(record([{ path: "src/lib/format.ts", kind: "renamed" as never }])).toBe("UNKNOWN_CHANGE_KIND");
+    expect(record(Array.from({ length: 513 }, (_value, index) => ({ path: `src/lib/f${String(index)}.ts`, kind: "modified" as const })))).toBe("TOO_MANY_CHANGED_PATHS");
+    const foreign = AddDurableArtifact(mission, "x-foreign-diff", "diff");
+    const relabelled: Mission = {
+      ...foreign.mission,
+      artifacts: { ...foreign.mission.artifacts, "x-foreign-diff": { ...(foreign.mission.artifacts["x-foreign-diff"] ?? Missing()), snapshotId: AsSnapshotId("snap-other") } },
+    };
+    expect(ErrorCode(RecordCandidateCommit(relabelled, CHANGE_ID, { ...candidate, diffArtifactId: foreign.artifactId, diffDigest: foreign.digest }, COORDINATOR, NextClock()))).toBe(
+      "DIFF_SNAPSHOT_MISMATCH",
+    );
+    expect(ErrorCode(RecordChangeCheckResult(mission, CHANGE_ID, { kind: "build_and_tests", candidateCommit: CANDIDATE, outcome: "pass", evidenceArtifactIds: [], summary: "x" }, COORDINATOR, NextClock()))).toBe(
+      "INVALID_CHANGE_TRANSITION",
+    );
+  });
+
+  it("refuses unknown check outcomes, evidence from another snapshot and unbounded result histories", () => {
+    const mission = ValidatingMission();
+    const evidence = AddDurableArtifact(mission, "x-ev", "evidence");
+    const record = (target: Mission, outcome: string, artifactId: ArtifactId = evidence.artifactId) =>
+      ErrorCode(RecordChangeCheckResult(target, CHANGE_ID, { kind: "build_and_tests", candidateCommit: CANDIDATE, outcome: outcome as never, evidenceArtifactIds: [artifactId], summary: "checked" }, COORDINATOR, NextClock()));
+    expect(record(evidence.mission, "maybe")).toBe("UNKNOWN_CHECK_OUTCOME");
+    const relabelled: Mission = {
+      ...evidence.mission,
+      artifacts: { ...evidence.mission.artifacts, "x-ev": { ...(evidence.mission.artifacts["x-ev"] ?? Missing()), snapshotId: AsSnapshotId("snap-other") } },
+    };
+    expect(record(relabelled, "pass")).toBe("CHECK_EVIDENCE_SNAPSHOT_MISMATCH");
+    const change = evidence.mission.changes[CHANGE_ID] ?? Missing();
+    const full: Mission = {
+      ...evidence.mission,
+      changes: {
+        ...evidence.mission.changes,
+        [CHANGE_ID]: {
+          ...change,
+          checkResults: Array.from({ length: 256 }, () => ({
+            kind: "build_and_tests" as const,
+            candidateCommit: CANDIDATE,
+            outcome: "unknown" as const,
+            evidenceArtifactIds: [evidence.artifactId],
+            summary: "inconclusive",
+            recordedAtUtc: "2026-12-19T10:00:00.000Z",
+          })),
+        },
+      },
+    };
+    expect(record(full, "pass")).toBe("TOO_MANY_CHECK_RESULTS");
+  });
+
+  it("explains which review gates are unmet for a change with no authorization or candidate", () => {
+    const mission = ValidatingMission();
+    const change = mission.changes[CHANGE_ID] ?? Missing();
+    const bare = { ...change, authorization: null, candidate: null };
+    const verdict = EvaluateReviewEligibility(mission, bare);
+    expect(!verdict.ok && verdict.error.details?.["unmet"]).toEqual(["authorization", "candidate_commit"]);
+    const broken: Mission = { ...mission, changes: { ...mission.changes, [CHANGE_ID]: { ...change, candidate: null } } };
+    expect(ErrorCode(Check(broken, "build_and_tests", "pass").result)).toBe("VALIDATING_WITHOUT_CANDIDATE");
+  });
+});
+
+function Missing(): never {
+  throw new Error("fixture record missing");
+}

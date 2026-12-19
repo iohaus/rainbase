@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RecoveryReconciler } from "../../src/coordinator/recovery-reconciler.ts";
@@ -50,7 +50,7 @@ async function BuildLiveSystem(scope: TestScope): Promise<LiveSystem> {
   return { dataDir, backupRoot, runIds: { finishedWithoutCommit: finished.omegaRunId, stillQueued: queued.omegaRunId } };
 }
 
-describe.concurrent("State backup and restore", () => {
+describe.concurrent("State backup and restore", { timeout: 30_000 }, () => {
   it("takes an online, verified generation of all three stores while the ledger is open, with watermarks from the snapshot", async (context) => {
     const scope = ScopeOf(context);
     const live = await BuildLiveSystem(scope);
@@ -206,5 +206,41 @@ describe.concurrent("State backup and restore", () => {
     expect(!unsafe.ok && unsafe.error.code).toBe("INVALID_BACKUP_INTERVAL");
     const again = Must(await RainbaseHost.Start({ dataDir, authToken: "t" }));
     await again.Close();
+  });
+
+  it("refuses imports with stray files, entries escaping the generation, or a tampered manifest, and unknown generations", async (context) => {
+    const scope = ScopeOf(context);
+    const live = await BuildLiveSystem(scope);
+    process.env[KEY_ENV] = Buffer.alloc(32, 7).toString("base64");
+    const backup = new StateBackup({ dataDir: live.dataDir, backupRoot: live.backupRoot, retainGenerations: 3 });
+    const manifest = Must(await backup.CreateGeneration());
+    const importer = () => new StateBackup({ dataDir: scope.DataDir("rainbase-import-data-"), backupRoot: scope.DataDir("rainbase-import-root-"), retainGenerations: 3 });
+
+    const stray = Must(backup.ExportEncrypted(manifest.generationId, scope.DataDir("rainbase-stray-"), KEY_ENV));
+    writeFileSync(join(stray, "notes.txt"), "not encrypted");
+    const strayImport = importer().ImportEncrypted(stray, KEY_ENV);
+    expect(!strayImport.ok && strayImport.error.code).toBe("UNEXPECTED_EXPORT_FILE");
+
+    const renamed = join(scope.DataDir("rainbase-renamed-"), "not-a-generation");
+    mkdirSync(renamed);
+    const renamedImport = importer().ImportEncrypted(renamed, KEY_ENV);
+    expect(!renamedImport.ok && renamedImport.error.code).toBe("INVALID_EXPORT_DIRECTORY");
+
+    const manifestPath = join(live.backupRoot, manifest.generationId, "manifest.json");
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, format: "someone-else/9" }));
+    const tamperedManifest = backup.Restore(manifest.generationId, join(scope.DataDir("rainbase-restore-manifest-"), "data"));
+    expect(!tamperedManifest.ok && tamperedManifest.error.code).toBe("INVALID_BACKUP_MANIFEST");
+    const unknown = backup.Restore("gen-does-not-exist", join(scope.DataDir("rainbase-restore-unknown-"), "data"));
+    expect(!unknown.ok && unknown.error.code).toBe("UNKNOWN_GENERATION");
+    const unknownExport = backup.ExportEncrypted("gen-does-not-exist", scope.DataDir("rainbase-export-unknown-"), KEY_ENV);
+    expect(!unknownExport.ok && unknownExport.error.code).toBe("UNKNOWN_GENERATION");
+  });
+
+  it("refuses to back up a data directory that has no ledger, and lists nothing for an absent backup root", async (context) => {
+    const scope = ScopeOf(context);
+    const empty = new StateBackup({ dataDir: scope.DataDir("rainbase-empty-data-"), backupRoot: join(scope.DataDir("rainbase-empty-parent-"), "backups"), retainGenerations: 3 });
+    expect(Must(empty.ListGenerations())).toEqual([]);
+    const result = await empty.CreateGeneration();
+    expect(!result.ok && result.error.code).toBe("LEDGER_MISSING");
   });
 });

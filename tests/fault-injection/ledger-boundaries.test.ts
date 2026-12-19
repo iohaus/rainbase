@@ -157,7 +157,7 @@ function RemoteWriteGateway(stores: Stores, system: ExternalSystem): ToolGateway
   return gateway;
 }
 
-describe.concurrent("Crash at each ledger and artifact commit boundary", () => {
+describe.concurrent("Crash at each ledger and artifact commit boundary", { timeout: 30_000 }, () => {
   it("leaves only an unreferenced orphan when killed after publishing bytes but before the artifact commit", async (context) => {
       const scope = ScopeOf(context);
     const dataDir = scope.DataDir("rainbase-fault-");

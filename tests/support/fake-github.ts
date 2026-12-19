@@ -21,6 +21,10 @@ export class FakeGitHub {
   readonly requests: { readonly method: string; readonly path: string }[] = [];
   readonly pulls: FakePull[] = [];
   dropNextCreateResponse = false;
+  createStatus: number | null = null;
+  createAsReady = false;
+  graphqlKeepsDraft = false;
+  graphqlConfirmsId: string | null = null;
   private readonly bareDir: string;
 
   constructor(bareDir: string) {
@@ -60,9 +64,12 @@ export class FakeGitHub {
       return this.Json(200, matching.map((pull) => this.Render(pull)));
     }
     if (method === "POST" && parsed.pathname === "/repos/example/target/pulls") {
+      if (this.createStatus !== null) {
+        return this.Json(this.createStatus, { message: "create refused" });
+      }
       const ref = String(body["head"]);
       const sha = Git(this.bareDir, ["rev-parse", `refs/heads/${ref}`]);
-      const pull: FakePull = { number: this.pulls.length + 1, node_id: `PR_node_${String(this.pulls.length + 1)}`, title: String(body["title"]), body: String(body["body"]), state: "open", draft: body["draft"] === true, head: { ref, sha } };
+      const pull: FakePull = { number: this.pulls.length + 1, node_id: `PR_node_${String(this.pulls.length + 1)}`, title: String(body["title"]), body: String(body["body"]), state: "open", draft: body["draft"] === true && !this.createAsReady, head: { ref, sha } };
       this.pulls.push(pull);
       if (this.dropNextCreateResponse) {
         this.dropNextCreateResponse = false;
@@ -82,8 +89,8 @@ export class FakeGitHub {
       const variables = body["variables"] as { readonly id: string };
       const pull = this.pulls.find((candidate) => candidate.node_id === variables.id);
       if (pull === undefined) return this.Json(200, { errors: [{ message: "not found" }] });
-      pull.draft = false;
-      return this.Json(200, { data: { markPullRequestReadyForReview: { pullRequest: { id: pull.node_id, isDraft: false } } } });
+      pull.draft = this.graphqlKeepsDraft;
+      return this.Json(200, { data: { markPullRequestReadyForReview: { pullRequest: { id: this.graphqlConfirmsId ?? pull.node_id, isDraft: pull.draft } } } });
     }
     return this.Json(404, { message: "Not Found" });
   }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AsApprovalId, AsArtifactId, AsAttemptId, AsChangeId, AsOperationId, AsTaskId, AsFindingId, AsMissionRevisionId, AsPolicyId, AsSnapshotId, SHA256Hex, type ChangeRecord, type ExternalOperationRecord } from "../../src/state/index.ts";
+import { AsApprovalId, AsArtifactId, AsAttemptId, AsChangeId, AsMissionId, AsOperationId, AsTaskId, AsFindingId, AsMissionRevisionId, AsPolicyId, AsSnapshotId, SHA256Hex, type ChangeRecord, type ExternalOperationRecord } from "../../src/state/index.ts";
 import { FakeGitHub } from "../support/fake-github.ts";
 import {
   BuildDraftDescription,
@@ -205,5 +205,88 @@ describe("Draft validation pull request lifecycle", () => {
     expect((await readyReconcile(args, operation)).status).toBe("failed");
     expect((await draftReconcile({ ...args, expectedHeadSha: other }, operation)).status).toBe("unknown");
     expect((await byName("github_push_candidate_branch")({ changeId: "c", branchRef: BRANCH_REF, commit: candidate }, operation)).status).toBe("reconciled");
+  });
+});
+
+describe("GitHub failure modes", () => {
+  async function Pushed() {
+    const setup = Setup();
+    expect((await PushCandidateBranch(setup.repoDir, setup.remote, BRANCH_REF, setup.candidate)).ok).toBe(true);
+    return { ...setup, github: new FakeGitHub(setup.bareDir) };
+  }
+
+  it("refuses to pick between duplicate open pull requests for one candidate branch", async () => {
+    const { remote, candidate, github } = await Pushed();
+    const input = { branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate };
+    expect((await EnsureDraftPullRequest(github.Client(), remote, input)).ok).toBe(true);
+    const first = github.pulls[0];
+    if (first === undefined) throw new Error("no pull request");
+    github.pulls.push({ ...first, number: 2, node_id: "PR_node_2", head: { ...first.head } });
+    const result = await EnsureDraftPullRequest(github.Client(), remote, input);
+    expect(!result.ok && result.error.code).toBe("DUPLICATE_CANDIDATE_PULL_REQUESTS");
+  });
+
+  it("treats a pull request GitHub created as ready, rather than as a draft, as an integrity failure", async () => {
+    const { remote, candidate, github } = await Pushed();
+    github.createAsReady = true;
+    const result = await EnsureDraftPullRequest(github.Client(), remote, { branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate });
+    expect(!result.ok && result.error.code).toBe("DRAFT_NOT_CREATED");
+  });
+
+  it("reports an authorization failure on create as such, and an outage with nothing to reconcile as unconfirmed", async () => {
+    const { remote, candidate, github } = await Pushed();
+    const input = { branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate };
+    github.createStatus = 401;
+    const refused = await EnsureDraftPullRequest(github.Client(), remote, input);
+    expect(!refused.ok && refused.error.code).toBe("GITHUB_AUTH_FAILED");
+    github.createStatus = 503;
+    const outage = await EnsureDraftPullRequest(github.Client(), remote, input);
+    expect(!outage.ok && outage.error).toMatchObject({ category: "unknown_external", code: "DRAFT_CREATION_UNCONFIRMED" });
+    expect(github.pulls).toHaveLength(0);
+  });
+
+  it("refuses promotion when the pull request is gone, and does not accept an unconfirmed or mismatched ready-for-review answer", async () => {
+    const { remote, candidate, github } = await Pushed();
+    const missing = await PromoteToReadyForReview(github.Client(), remote, { branch: BRANCH, expectedHeadSha: candidate, title: "t", body: "b" });
+    expect(!missing.ok && missing.error.code).toBe("CANDIDATE_PR_MISSING");
+    expect((await EnsureDraftPullRequest(github.Client(), remote, { branch: BRANCH, title: "t", body: "b", expectedHeadSha: candidate })).ok).toBe(true);
+    github.graphqlKeepsDraft = true;
+    const stillDraft = await PromoteToReadyForReview(github.Client(), remote, { branch: BRANCH, expectedHeadSha: candidate, title: "t", body: "b" });
+    expect(!stillDraft.ok && stillDraft.error.code).toBe("READY_FOR_REVIEW_UNCONFIRMED");
+    github.graphqlKeepsDraft = false;
+    github.graphqlConfirmsId = "PR_node_other";
+    const wrongPull = await PromoteToReadyForReview(github.Client(), remote, { branch: BRANCH, expectedHeadSha: candidate, title: "t", body: "b" });
+    expect(!wrongPull.ok && wrongPull.error.code).toBe("GITHUB_GRAPHQL_WRONG_PULL_REQUEST");
+    const emptyTitle = await PromoteToReadyForReview(github.Client(), remote, { branch: BRANCH, expectedHeadSha: candidate, title: " ", body: "b" });
+    expect(!emptyTitle.ok && emptyTitle.error.code).toBe("INVALID_PULL_REQUEST_TEXT");
+  });
+
+  it("fails a push to an unreachable remote and refuses malformed requests before contacting anything", async () => {
+    const { repoDir, candidate, remote, github } = await Pushed();
+    const unreachable = await PushCandidateBranch(repoDir, { ...remote, url: join(tmpdir(), "rainbase-no-such-remote.git") }, BRANCH_REF, candidate);
+    expect(unreachable.ok).toBe(false);
+    const symbolic = await PushCandidateBranch(repoDir, remote, BRANCH_REF, "HEAD");
+    expect(!symbolic.ok && symbolic.error.code).toBe("INVALID_COMMIT_SHA");
+    const badOwner = await PushCandidateBranch(repoDir, { ...remote, owner: "../evil" }, BRANCH_REF, candidate);
+    expect(!badOwner.ok && badOwner.error.code).toBe("INVALID_CANDIDATE_REMOTE");
+    const badTokenName = await PushCandidateBranch(repoDir, { ...remote, tokenEnvName: "lower-case" }, BRANCH_REF, candidate);
+    expect(!badTokenName.ok && badTokenName.error.code).toBe("INVALID_CANDIDATE_REMOTE");
+    const badDraft = await EnsureDraftPullRequest(github.Client(), remote, { branch: "main", title: "t", body: "b", expectedHeadSha: candidate });
+    expect(!badDraft.ok && badDraft.error.code).toBe("INVALID_DRAFT_REQUEST");
+    const tools = CandidatePullRequestTools(repoDir, remote, github.Client());
+    for (const tool of tools) {
+      const context = {
+        missionId: AsMissionId("m-1"),
+        taskId: AsTaskId("t-1"),
+        attemptId: AsAttemptId("a-1"),
+        operationId: AsOperationId("op-1"),
+        idempotencyKey: "key",
+        workspaceRoot: repoDir,
+        resolvedPaths: [],
+        validatedUrls: [],
+      };
+      expect(await tool.Execute({ unexpected: true }, context), tool.name).toMatchObject({ status: "failed", retrySafe: true });
+    }
+    expect(github.requests).toHaveLength(0);
   });
 });
