@@ -127,7 +127,7 @@ function IdempotencyKeyOf(args: CanonicalValue): string | null {
 }
 
 function RemoteWriteGateway(stores: Stores, system: ExternalSystem): ToolGateway {
-  const gateway = new ToolGateway(stores.coordinator, CreateSystemMonotonicClock(AsProcessIncarnationId("proc-gateway")));
+  const gateway = new ToolGateway(stores.coordinator);
   Must(
     gateway.RegisterTool({
       name: "remote_write",

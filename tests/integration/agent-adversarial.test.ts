@@ -176,7 +176,7 @@ describe("Adversarial agentic conformance", () => {
       artifacts: new ArtifactStore(join(dataDir, "artifacts")),
       clock,
     });
-    const gateway = new ToolGateway(coordinator, clock);
+    const gateway = new ToolGateway(coordinator);
     gateway.RegisterTool({
       name: "shell.exec_tests",
       version: "1.0.0",
@@ -304,7 +304,7 @@ describe("Adversarial agentic conformance", () => {
       artifacts: new ArtifactStore(join(dataDir, "artifacts")),
       clock,
     });
-    const gateway = new ToolGateway(coordinator, clock);
+    const gateway = new ToolGateway(coordinator);
     RegisterSonarSearchTool(gateway, CreateSonarFixtureClient("Sort comparator missing"));
 
     const crew = BuildDefaultCrew("mock/false-claim", "1.0.0");
@@ -378,7 +378,7 @@ describe("Adversarial agentic conformance", () => {
       artifacts: new ArtifactStore(join(dataDir, "artifacts")),
       clock,
     });
-    const gateway = new ToolGateway(coordinator, clock);
+    const gateway = new ToolGateway(coordinator);
     RegisterSonarSearchTool(gateway, CreateSonarFixtureClient("Sort comparator missing"));
 
     const crew = BuildDefaultCrew("mock/plan", "1.0.0");
@@ -543,7 +543,7 @@ describe("Adversarial agentic conformance", () => {
       clock,
       runLog: new RunLogProjector(join(dataDir, "runs", "mission-disagree.jsonl")),
     });
-    const gateway = new ToolGateway(coordinator, clock);
+    const gateway = new ToolGateway(coordinator);
     RegisterSonarSearchTool(gateway, CreateSonarFixtureClient("Potential false positive"));
 
     const crew = BuildDefaultCrew("mock/disagree", "1.0.0");

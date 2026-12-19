@@ -1,18 +1,22 @@
+import { CheckApprovalValidity } from "./approval-ops.ts";
 import { Canonicalize, type CanonicalValue } from "./canonical.ts";
 import type { ClockReading } from "./clock.ts";
 import { AppendMissionEvent, BuildMissionEvent, type MissionChange } from "./event-builder.ts";
-import type {
-  ArtifactId,
-  AttemptId,
-  Digest,
-  EventId,
-  OperationId,
-  TaskId,
+import {
+  AsApprovalUseId,
+  type ApprovalId,
+  type ArtifactId,
+  type AttemptId,
+  type Digest,
+  type EventId,
+  type OperationId,
+  type TaskId,
 } from "./ids.ts";
 import { HoldsActiveLease } from "./queries.ts";
 import { Err, MakeError, Ok, type Result } from "./result.ts";
 import type {
   Actor,
+  ApprovalConsumption,
   AttemptRecord,
   ExternalOperationRecord,
   FindingRecord,
@@ -32,6 +36,14 @@ export interface BeginExternalOperationInput {
   readonly idempotencyKey: string;
   readonly appliesOnce: boolean;
   readonly requestArgs?: CanonicalValue;
+  readonly approval?: ExternalOperationApproval;
+}
+
+export interface ExternalOperationApproval {
+  readonly approvalId: ApprovalId;
+  readonly actionKind: string;
+  readonly scopeDigest: Digest;
+  readonly targetRefs: readonly string[];
 }
 
 export const MAX_STORED_REQUEST_BYTES = 65_536;
@@ -60,6 +72,13 @@ export function BeginExternalOperation(
   }
   if (attempt.status !== "running" || !HoldsActiveLease(mission, input.taskId, attempt)) {
     return Err(MakeError("authorization_violation", "ATTEMPT_NOT_AUTHORIZED", "Attempt is not active or holds a stale lease"));
+  }
+  const { approval } = input;
+  if (approval !== undefined) {
+    const valid = CheckApprovalValidity(mission, approval.approvalId, approval.actionKind, approval.scopeDigest, approval.targetRefs, clock);
+    if (!valid.ok) {
+      return valid;
+    }
   }
   const sameKey = Object.values(mission.externalOperations)
     .filter((op) => op.operationKey === input.operationKey)
@@ -128,6 +147,7 @@ export function BeginExternalOperation(
     taskId: input.taskId,
     attemptId: input.attemptId,
     externalOperationId: input.operationId,
+    approvalId: approval?.approvalId ?? null,
     causationId,
     previousStatus: existing?.status ?? null,
     nextStatus: "requested",
@@ -136,7 +156,17 @@ export function BeginExternalOperation(
   if (!event.ok) {
     return event;
   }
-  return Ok(AppendMissionEvent(nextMission, event.value));
+  if (approval === undefined) {
+    return Ok(AppendMissionEvent(nextMission, event.value));
+  }
+  const consumption: ApprovalConsumption = {
+    useId: AsApprovalUseId(`${approval.approvalId}:use:${event.value.eventId}`),
+    approvalId: approval.approvalId,
+    eventId: event.value.eventId,
+    actionDigest: approval.scopeDigest,
+    consumedAtUtc: clock.wallClockUtc,
+  };
+  return Ok(AppendMissionEvent({ ...nextMission, approvalConsumptions: [...nextMission.approvalConsumptions, consumption] }, event.value));
 }
 
 export function RecordExternalReceipt(

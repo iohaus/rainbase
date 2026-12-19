@@ -4,7 +4,6 @@ import {
   ActivePolicy,
   AsOperationId,
   Canonicalize,
-  CheckApprovalValidity,
   ComputeOperationKey,
   Err,
   HoldsActiveLease,
@@ -15,7 +14,6 @@ import {
   type ApprovalId,
   type AttemptId,
   type CanonicalValue,
-  type Clock,
   type Digest,
   type ExternalOperationRecord,
   type Mission,
@@ -23,8 +21,10 @@ import {
   type OperationId,
   type RainbaseError,
   type Result,
+  type RunPolicy,
   type TaskId,
 } from "../../state/index.ts";
+import { ComputeToolApprovalScope, type ToolApprovalScope } from "./approval-scope.ts";
 import { ValidatePathWithinScope, ValidateUrlWithinOrigins } from "./scope-checks.ts";
 
 export type ToolCapability =
@@ -101,8 +101,14 @@ export interface ToolInvocationRequest {
   readonly writePaths?: readonly string[];
   readonly targetUrls?: readonly string[];
   readonly approvalId?: ApprovalId | null;
-  readonly approvalScopeDigest?: Digest | null;
-  readonly approvalTargets?: readonly string[];
+}
+
+export type ToolScopeRequest = Pick<ToolInvocationRequest, "missionId" | "taskId" | "toolName" | "args" | "readPaths" | "writePaths" | "targetUrls">;
+
+interface ResolvedTargets {
+  readonly readPaths: readonly string[];
+  readonly writePaths: readonly string[];
+  readonly targetUrls: readonly string[];
 }
 
 export interface ToolInvocationResult<TOutput = unknown> {
@@ -118,13 +124,11 @@ const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 
 export class ToolGateway {
   private readonly coordinator: MissionCoordinator;
-  private readonly clock: Clock;
   private readonly tools = new Map<string, ToolRegistration>();
   private readonly taskPolicies = new Map<string, TaskToolPolicy>();
 
-  constructor(coordinator: MissionCoordinator, clock: Clock) {
+  constructor(coordinator: MissionCoordinator) {
     this.coordinator = coordinator;
-    this.clock = clock;
   }
 
   RegisterTool<TOutput>(tool: ToolRegistration<TOutput>): Result<void> {
@@ -234,54 +238,24 @@ export class ToolGateway {
       );
     }
 
-    const resolvedPaths: string[] = [];
-    for (const readPath of request.readPaths ?? []) {
-      const checked = ValidatePathWithinScope(taskPolicy.workspaceRoot, readPath, taskPolicy.allowedReadPaths);
-      if (!checked.ok) {
-        return this.AuditDenial(request, checked.error);
-      }
-      resolvedPaths.push(checked.value);
+    const targets = ResolveTargets(request, taskPolicy, runPolicy);
+    if (!targets.ok) {
+      return this.AuditDenial(request, targets.error);
     }
 
-    for (const writePath of request.writePaths ?? []) {
-      const taskChecked = ValidatePathWithinScope(taskPolicy.workspaceRoot, writePath, taskPolicy.allowedWritePaths);
-      if (!taskChecked.ok) {
-        return this.AuditDenial(request, taskChecked.error);
-      }
-      const missionChecked = ValidatePathWithinScope(taskPolicy.workspaceRoot, writePath, runPolicy.writeScope);
-      if (!missionChecked.ok) {
-        return this.AuditDenial(request, missionChecked.error);
-      }
-      resolvedPaths.push(taskChecked.value);
-    }
-
-    const validatedUrls: string[] = [];
-    for (const rawUrl of request.targetUrls ?? []) {
-      const checked = ValidateUrlWithinOrigins(rawUrl, taskPolicy.allowedNetworkOrigins, runPolicy.networkScope);
-      if (!checked.ok) {
-        return this.AuditDenial(request, checked.error);
-      }
-      validatedUrls.push(checked.value);
-    }
-
+    let approval: { readonly approvalId: ApprovalId; readonly scope: ToolApprovalScope } | undefined;
     if (tool.requiresApproval) {
-      if (request.approvalId === undefined || request.approvalId === null || request.approvalScopeDigest === undefined || request.approvalScopeDigest === null) {
+      if (request.approvalId === undefined || request.approvalId === null) {
         return this.AuditDenial(
           request,
           MakeError("authorization_violation", "APPROVAL_REQUIRED", `Tool ${tool.name} requires an explicit approval`),
         );
       }
-      const approvalCheck = CheckApprovalValidity(
-        mission,
-        request.approvalId,
-        tool.approvalActionKind ?? tool.name,
-        request.approvalScopeDigest,
-        request.approvalTargets ?? [request.taskId],
-        this.clock.Read(),
-      );
-      if (!approvalCheck.ok) {
-        return this.AuditDenial(request, approvalCheck.error);
+      const scope = ScopeOf(tool, request, targets.value);
+      if (!scope.ok) {
+        return this.AuditDenial(request, scope.error);
       }
+      approval = { approvalId: request.approvalId, scope: scope.value };
     }
 
     if (tool.Authorize !== undefined) {
@@ -322,6 +296,7 @@ export class ToolGateway {
         idempotencyKey: operationKey,
         appliesOnce: tool.mutatesExternalState && tool.reappliesSafely !== true,
         requestArgs: request.args,
+        ...(approval === undefined ? {} : { approval: { approvalId: approval.approvalId, ...approval.scope } }),
       },
       request.actor,
     );
@@ -337,8 +312,8 @@ export class ToolGateway {
       operationId,
       idempotencyKey: operationKey,
       workspaceRoot: taskPolicy.workspaceRoot,
-      resolvedPaths,
-      validatedUrls,
+      resolvedPaths: [...targets.value.readPaths, ...targets.value.writePaths],
+      validatedUrls: targets.value.targetUrls,
     };
 
     let outcome: ToolHandlerOutcome;
@@ -431,6 +406,30 @@ export class ToolGateway {
     });
   }
 
+  ApprovalScopeFor(request: ToolScopeRequest): Result<ToolApprovalScope> {
+    const tool = this.tools.get(request.toolName);
+    if (tool === undefined) {
+      return Err(MakeError("authorization_violation", "UNKNOWN_TOOL", `Tool ${request.toolName} is not registered`));
+    }
+    const taskPolicy = this.taskPolicies.get(`${request.missionId}:${request.taskId}`);
+    if (taskPolicy === undefined) {
+      return Err(MakeError("authorization_violation", "NO_TASK_TOOL_POLICY", `No tool policy granted for task ${request.taskId}`));
+    }
+    const loaded = this.coordinator.InspectMission(request.missionId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const runPolicy = ActivePolicy(loaded.value);
+    if (runPolicy === undefined) {
+      return Err(MakeError("invariant_violation", "MISSING_POLICY", "Mission policy is missing"));
+    }
+    const targets = ResolveTargets(request, taskPolicy, runPolicy);
+    if (!targets.ok) {
+      return targets;
+    }
+    return ScopeOf(tool, request, targets.value);
+  }
+
   async ReconcileOperations(missionId: MissionId, actor: Actor): Promise<Result<readonly OperationReconciliation[]>> {
     const loaded = this.coordinator.InspectMission(missionId);
     if (!loaded.ok) {
@@ -481,6 +480,49 @@ export class ToolGateway {
     }
     return Ok(results);
   }
+}
+
+function ResolveTargets(request: ToolScopeRequest, taskPolicy: TaskToolPolicy, runPolicy: RunPolicy): Result<ResolvedTargets> {
+  const readPaths: string[] = [];
+  for (const readPath of request.readPaths ?? []) {
+    const checked = ValidatePathWithinScope(taskPolicy.workspaceRoot, readPath, taskPolicy.allowedReadPaths);
+    if (!checked.ok) {
+      return checked;
+    }
+    readPaths.push(checked.value);
+  }
+  const writePaths: string[] = [];
+  for (const writePath of request.writePaths ?? []) {
+    const taskChecked = ValidatePathWithinScope(taskPolicy.workspaceRoot, writePath, taskPolicy.allowedWritePaths);
+    if (!taskChecked.ok) {
+      return taskChecked;
+    }
+    const missionChecked = ValidatePathWithinScope(taskPolicy.workspaceRoot, writePath, runPolicy.writeScope);
+    if (!missionChecked.ok) {
+      return missionChecked;
+    }
+    writePaths.push(taskChecked.value);
+  }
+  const targetUrls: string[] = [];
+  for (const rawUrl of request.targetUrls ?? []) {
+    const checked = ValidateUrlWithinOrigins(rawUrl, taskPolicy.allowedNetworkOrigins, runPolicy.networkScope);
+    if (!checked.ok) {
+      return checked;
+    }
+    targetUrls.push(checked.value);
+  }
+  return Ok({ readPaths, writePaths, targetUrls });
+}
+
+function ScopeOf(tool: ToolRegistration, request: ToolScopeRequest, targets: ResolvedTargets): Result<ToolApprovalScope> {
+  return ComputeToolApprovalScope({
+    actionKind: tool.approvalActionKind ?? tool.name,
+    toolName: tool.name,
+    toolVersion: tool.version,
+    taskId: request.taskId,
+    args: request.args,
+    ...targets,
+  });
 }
 
 async function ExecuteWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

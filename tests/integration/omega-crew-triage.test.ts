@@ -244,7 +244,7 @@ describe("OmegaRunner and end-to-end SonarQube triage workflow", () => {
         ),
     });
 
-    const gateway = new ToolGateway(coordinator, clock);
+    const gateway = new ToolGateway(coordinator);
     gateway.RegisterTool({
       name: "sonarqube.search_issues",
       version: "1.0.0",

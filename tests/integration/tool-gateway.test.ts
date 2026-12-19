@@ -16,7 +16,6 @@ import {
   AsSnapshotId,
   AsTaskId,
   AsWorkerId,
-  ComputeScopeDigest,
   ComputeTaskKey,
   SHA256Hex,
   type Actor,
@@ -181,7 +180,7 @@ function SetupMissionFixture(workDir: string): {
     throw new Error("attempt failed");
   }
 
-  const gateway = new ToolGateway(coordinator, clock);
+  const gateway = new ToolGateway(coordinator);
   gateway.SetTaskPolicy(missionId, t1.taskId, {
     allowedCapabilities: ["read_repository", "read_sonarqube", "write_workspace", "create_pull_request"],
     allowedReadPaths: ["src/"],
@@ -363,8 +362,8 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
         expect(noApproval.error.code).toBe("APPROVAL_REQUIRED");
       }
 
-      const scopeDigest = ComputeScopeDigest({ branch: "fix/sq-1" });
-      if (!scopeDigest.ok) throw new Error(scopeDigest.error.message);
+      const scope = gateway.ApprovalScopeFor({ missionId, taskId, toolName: "github.create_pr", args: { branch: "fix/sq-1" } });
+      if (!scope.ok) throw new Error(scope.error.message);
 
       expect(
         coordinator.OpenApprovalRequest(
@@ -374,9 +373,9 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
             missionId,
             revisionId: AsMissionRevisionId("rev-1"),
             requestedBy: AGENT_ACTOR,
-            actionKind: "create_pull_request",
-            scopeDigest: scopeDigest.value,
-            targetRefs: [taskId],
+            actionKind: scope.value.actionKind,
+            scopeDigest: scope.value.scopeDigest,
+            targetRefs: scope.value.targetRefs,
             rationale: "Open review PR",
             blocking: false,
             singleUse: false,
@@ -408,7 +407,6 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
         toolName: "github.create_pr",
         args: { branch: "fix/sq-1" },
         approvalId: AsApprovalId("app-pr-1"),
-        approvalScopeDigest: scopeDigest.value,
       });
       expect(firstCall.ok).toBe(false);
       if (!firstCall.ok) {
@@ -424,7 +422,6 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
         toolName: "github.create_pr",
         args: { branch: "fix/sq-1" },
         approvalId: AsApprovalId("app-pr-1"),
-        approvalScopeDigest: scopeDigest.value,
       });
       expect(blindRetry.ok).toBe(false);
       if (!blindRetry.ok) {
@@ -442,7 +439,6 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
         toolName: "github.create_pr",
         args: { branch: "fix/sq-2" },
         approvalId: AsApprovalId("app-pr-1"),
-        approvalScopeDigest: scopeDigest.value,
       });
       expect(staleLeaseCall.ok).toBe(false);
       if (!staleLeaseCall.ok) {
@@ -498,6 +494,100 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
       expect(mission.value.events.filter((event) => event.kind === "tool_call_denied").map((event) => event.details["errorCode"])).toEqual([
         "OPERATION_IN_FLIGHT",
         "OPERATION_ALREADY_APPLIED",
+      ]);
+    } finally {
+      ledger?.Close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("authorizes a tool call only for the exact scope a human approved, and only once for a single-use approval", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rainbase-gw-approval-"));
+    let ledger: MissionLedger | undefined;
+    try {
+      const setup = SetupMissionFixture(dir);
+      ledger = setup.ledger;
+      const { gateway, coordinator, workspaceRoot } = setup;
+      mkdirSync(join(workspaceRoot, "src"), { recursive: true });
+      const missionId = AsMissionId("m-gw");
+      const taskId = AsTaskId("t1");
+      let executions = 0;
+      gateway.RegisterTool({
+        name: "github.open_pr",
+        version: "2.0.0",
+        capability: "create_pull_request",
+        externalSystem: "github",
+        mutatesExternalState: true,
+        reappliesSafely: true,
+        requiresApproval: true,
+        approvalActionKind: "create_pull_request",
+        Execute() {
+          executions += 1;
+          return Promise.resolve({ status: "succeeded", output: { number: executions } });
+        },
+      });
+      const approved = {
+        missionId,
+        taskId,
+        attemptId: AsAttemptId("a1"),
+        actor: AGENT_ACTOR,
+        toolName: "github.open_pr",
+        args: { branch: "fix/sq-1", title: "Fix rule" },
+        writePaths: ["src/a.ts"],
+        targetUrls: ["https://sonarcloud.io/api/issues"],
+      };
+      const scope = gateway.ApprovalScopeFor(approved);
+      if (!scope.ok) throw new Error(scope.error.message);
+      expect(scope.value).toMatchObject({ actionKind: "create_pull_request", targetRefs: [taskId] });
+      expect(
+        coordinator.OpenApprovalRequest(
+          missionId,
+          {
+            requestId: AsApprovalRequestId("req-open-pr"),
+            missionId,
+            revisionId: AsMissionRevisionId("rev-1"),
+            requestedBy: AGENT_ACTOR,
+            actionKind: scope.value.actionKind,
+            scopeDigest: scope.value.scopeDigest,
+            targetRefs: scope.value.targetRefs,
+            rationale: "Open the review pull request",
+            blocking: false,
+            singleUse: true,
+            createdAtUtc: "2026-12-18T12:00:00.000Z",
+            expiresAtUtc: "2026-12-18T14:00:00.000Z",
+          },
+          COORDINATOR_ACTOR,
+        ).ok,
+      ).toBe(true);
+      const approvalId = AsApprovalId("app-open-pr");
+      expect(
+        coordinator.RecordHumanDecision(missionId, { approvalId, requestId: AsApprovalRequestId("req-open-pr"), decision: "approved", expiresAtUtc: null }, HUMAN_ACTOR).ok,
+      ).toBe(true);
+
+      const altered = [
+        { ...approved, args: { branch: "fix/sq-1", title: "Rewrite everything" } },
+        { ...approved, writePaths: ["src/b.ts"] },
+        { ...approved, writePaths: [], readPaths: ["src/a.ts"] },
+        { ...approved, targetUrls: ["https://sonarcloud.io/api/other"] },
+      ];
+      for (const request of altered) {
+        const refused = await gateway.Invoke({ ...request, approvalId });
+        expect(!refused.ok && refused.error.code).toBe("APPROVAL_SCOPE_MISMATCH");
+      }
+      expect(executions).toBe(0);
+
+      const granted = await gateway.Invoke({ ...approved, approvalId });
+      expect(granted.ok).toBe(true);
+      const replay = await gateway.Invoke({ ...approved, approvalId });
+      expect(!replay.ok && replay.error.code).toBe("APPROVAL_ALREADY_USED");
+      expect(executions).toBe(1);
+
+      const mission = coordinator.InspectMission(missionId);
+      if (!mission.ok || !granted.ok) throw new Error("mission or call missing");
+      const requested = mission.value.events.filter((event) => event.kind === "external_operation_requested" && event.approvalId === approvalId);
+      expect(requested.map((event) => event.externalOperationId)).toEqual([granted.value.operationId]);
+      expect(mission.value.approvalConsumptions).toEqual([
+        expect.objectContaining({ approvalId, eventId: requested[0]?.eventId, actionDigest: scope.value.scopeDigest }),
       ]);
     } finally {
       ledger?.Close();

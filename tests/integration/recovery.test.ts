@@ -164,7 +164,7 @@ describe("Mission recovery after a process stop", () => {
     after.Close();
     open.splice(open.indexOf(after), 1);
     const later = Open(dataDir, "proc-later");
-    const laterGateway = new ToolGateway(later.coordinator, CreateSystemMonotonicClock(AsProcessIncarnationId("proc-later")));
+    const laterGateway = new ToolGateway(later.coordinator);
     Must(laterGateway.RegisterTool(remoteWrite));
     const reconciled = Must(
       await new RecoveryReconciler({ coordinator: later.coordinator, actor: COORDINATOR_ACTOR, operations: laterGateway }).RecoverMission(RECOVERY_MISSION_ID),

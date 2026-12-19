@@ -144,7 +144,7 @@ function Setup(scenario: Scenario) {
   must(coordinator.AuthorizeCodeChange(MISSION_ID, { changeId: CHANGE_ID, approvalId: null }, COORDINATOR));
 
   const github = new FakeGitHub(bareDir);
-  const gateway = new ToolGateway(coordinator, clock);
+  const gateway = new ToolGateway(coordinator);
   const editsSeen: string[] = [];
   let failuresLeft = scenario.failingWorkerRuns ?? 0;
   gateway.RegisterTool({
