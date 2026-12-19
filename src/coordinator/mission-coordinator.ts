@@ -10,6 +10,7 @@ import {
   BeginCodeChangeExecution,
   AppendMissionEvent,
   ApplyMissionRevision,
+  ProposeMissionRevision,
   BeginExternalOperation,
   BeginTaskAttempt,
   BuildMissionEvent,
@@ -53,6 +54,7 @@ import {
   VerifyAttemptOutput,
   type Actor,
   type ApplyRevisionInput,
+  type ProposeRevisionInput,
   type ApprovalId,
   type ApprovalRequest,
   type ApprovalRevocationId,
@@ -369,6 +371,10 @@ export class MissionCoordinator {
     return this.RunOnMission(missionId, (m) =>
       RevokeHumanDecision(m, revocationId, approvalId, reason, actor, this.clock.Read()),
     );
+  }
+
+  ProposeMissionRevision(missionId: MissionId, input: ProposeRevisionInput, actor: Actor): Result<MissionChange> {
+    return this.RunOnMission(missionId, (m) => ProposeMissionRevision(m, input, actor, this.clock.Read()));
   }
 
   ApplyMissionRevision(missionId: MissionId, input: ApplyRevisionInput, actor: Actor): Result<MissionChange> {

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { ControlClient } from "../../src/client/control-client.ts";
 import { DEFAULT_RUNTIME, RainbaseHost } from "../../src/host/rainbase-host.ts";
 import type { Result } from "../../src/state/index.ts";
-import { AsMissionId, type Mission } from "../../src/state/index.ts";
+import { AsApprovalId, AsApprovalRequestId, AsMissionId, AsMissionRevisionId, AsTaskId, type ApprovalRequest, type Mission, type MissionRevision } from "../../src/state/index.ts";
 import { HOST_OPERATOR, HostMissionInput } from "../support/host-fixtures.ts";
 import { ScopeOf, type TestScope } from "../support/test-scope.ts";
 
@@ -80,5 +80,44 @@ describe.concurrent("Control boundary", { timeout: 30_000 }, () => {
       const started = await RainbaseHost.Start({ dataDir: scope.DataDir("rainbase-operator-"), authToken: AUTH_TOKEN, operatorId, scheduling: "manual" });
       expect(!started.ok && started.error.code, operatorId).toBe("INVALID_OPERATOR_ID");
     }
+  });
+
+  it("lets an operator propose a revision, see exactly what it changes, approve it, and apply only that revision", async (context) => {
+    const host = await StartHost(ScopeOf(context));
+    const client = new ControlClient({ socketPath: host.socketPath, authToken: AUTH_TOKEN });
+    const missionId = AsMissionId("m-revise");
+    const definition = HostMissionInput("m-revise", [{ id: "t1", kind: "analysis" }, { id: "t2", kind: "analysis" }]);
+    expect((await client.Send({ action: "mission.create", payload: definition })).ok).toBe(true);
+    const proposed: MissionRevision = {
+      ...definition.initialRevision,
+      revisionId: AsMissionRevisionId("rev-2"),
+      parentRevisionId: definition.initialRevision.revisionId,
+      objective: "Narrow the mission to t1",
+      requiredTaskIds: [AsTaskId("t1")],
+      createdBy: HOST_OPERATOR,
+      priorEvidenceNote: "No evidence has been committed yet",
+      createdAtUtc: "2026-12-19T10:00:00.000Z",
+    };
+    const requestId = AsApprovalRequestId("req-rev-2");
+    const proposal = await client.Send({ action: "mission.propose_revision", payload: { missionId, proposal: { requestId, nextRevision: proposed, rationale: "Only t1 matters for this run", expiresAtUtc: null } } });
+    expect(proposal.ok).toBe(true);
+
+    const listed = await client.Send<{ readonly requests: readonly ApprovalRequest[] }>({ action: "approval.list", payload: { missionId } });
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.data.requests.map((pending) => pending.requestId)).toEqual([requestId]);
+    expect(listed.data.requests[0]).toMatchObject({
+      actionKind: "mission_revision",
+      targetRefs: ["rev-2"],
+      scopeDocument: { revision: { objective: "Narrow the mission to t1", requiredTaskIds: ["t1"] } },
+    });
+
+    const approvalId = AsApprovalId("app-rev-2");
+    expect((await client.Send({ action: "approval.decide", payload: { missionId, approvalId, requestId, decision: "approved", expiresAtUtc: null } })).ok).toBe(true);
+    const other = await client.Send({ action: "mission.revise", payload: { missionId, revision: { nextRevision: { ...proposed, objective: "Widen the mission", approvalId }, approvalId } } });
+    expect(!other.ok && other.error.code).toBe("APPROVAL_SCOPE_MISMATCH");
+    const applied = await client.Send({ action: "mission.revise", payload: { missionId, revision: { nextRevision: { ...proposed, approvalId }, approvalId } } });
+    expect(applied.ok).toBe(true);
+    const mission = await client.Send<Mission>({ action: "mission.inspect", payload: { missionId } });
+    expect(mission.ok && [mission.data.currentRevisionId, mission.data.approvalConsumptions.length]).toEqual(["rev-2", 1]);
   });
 });

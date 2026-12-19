@@ -449,6 +449,8 @@ export class RainbaseHost {
         return this.coordinator.CancelMission(request.payload.missionId, request.payload.reason, actor);
       case "mission.unblock":
         return this.coordinator.ClearMissionBlock(request.payload.missionId, request.payload.resolutionBasis, actor);
+      case "mission.propose_revision":
+        return this.coordinator.ProposeMissionRevision(request.payload.missionId, request.payload.proposal, actor);
       case "mission.revise":
         return this.coordinator.ApplyMissionRevision(request.payload.missionId, request.payload.revision, actor);
       case "mission.successor":

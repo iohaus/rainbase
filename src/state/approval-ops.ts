@@ -272,6 +272,59 @@ export interface ApplyRevisionInput {
   readonly newPolicy?: RunPolicy | undefined;
 }
 
+export interface ProposeRevisionInput {
+  readonly requestId: ApprovalRequestId;
+  readonly nextRevision: MissionRevision;
+  readonly newPolicy?: RunPolicy | undefined;
+  readonly rationale: string;
+  readonly expiresAtUtc: string | null;
+}
+
+export function ProposeMissionRevision(
+  mission: Mission,
+  input: ProposeRevisionInput,
+  actor: Actor,
+  clock: ClockReading,
+  causationId: EventId | null = null,
+): Result<MissionChange> {
+  const { nextRevision } = input;
+  if (nextRevision.missionId !== mission.missionId) {
+    return Err(MakeError("invalid_input", "REVISION_MISSION_MISMATCH", "Revision missionId does not match"));
+  }
+  if (nextRevision.parentRevisionId !== mission.currentRevisionId) {
+    return Err(MakeError("domain_outcome", "PARENT_REVISION_MISMATCH", "Parent revision must equal currentRevisionId"));
+  }
+  const policy = input.newPolicy ?? mission.policies[nextRevision.policyId];
+  if (policy === undefined) {
+    return Err(MakeError("invalid_input", "UNKNOWN_POLICY", `Policy ${nextRevision.policyId} does not exist`));
+  }
+  const scope = RevisionApprovalScopeFor(nextRevision, policy);
+  if (!scope.ok) {
+    return scope;
+  }
+  return OpenApprovalRequest(
+    mission,
+    {
+      requestId: input.requestId,
+      missionId: mission.missionId,
+      revisionId: mission.currentRevisionId,
+      requestedBy: actor,
+      actionKind: scope.value.actionKind,
+      scopeDigest: scope.value.scopeDigest,
+      scopeDocument: scope.value.scopeDocument,
+      targetRefs: scope.value.targetRefs,
+      rationale: input.rationale,
+      blocking: true,
+      singleUse: true,
+      createdAtUtc: clock.wallClockUtc,
+      expiresAtUtc: input.expiresAtUtc,
+    },
+    actor,
+    clock,
+    causationId,
+  );
+}
+
 export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunPolicy): Result<ApprovalScope> {
   const envelopeDigest = policy.remediation === null ? null : ComputeEnvelopeDigest(policy.remediation);
   if (envelopeDigest !== null && !envelopeDigest.ok) {

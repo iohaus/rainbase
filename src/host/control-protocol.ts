@@ -1,5 +1,6 @@
 import type {
   ApplyRevisionInput,
+  ProposeRevisionInput,
   ApprovalId,
   ApprovalRequestId,
   ApprovalRevocationId,
@@ -41,6 +42,7 @@ export type ControlRequest =
   | { readonly action: "mission.resume"; readonly payload: { readonly missionId: MissionId } }
   | { readonly action: "mission.cancel"; readonly payload: { readonly missionId: MissionId; readonly reason: string } }
   | { readonly action: "mission.unblock"; readonly payload: { readonly missionId: MissionId; readonly resolutionBasis: string } }
+  | { readonly action: "mission.propose_revision"; readonly payload: { readonly missionId: MissionId; readonly proposal: ProposeRevisionInput } }
   | { readonly action: "mission.revise"; readonly payload: { readonly missionId: MissionId; readonly revision: ApplyRevisionInput } }
   | {
       readonly action: "mission.successor";

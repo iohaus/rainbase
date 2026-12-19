@@ -181,6 +181,19 @@ export const ControlRequestSchema: z.ZodType<ControlRequest> = z.discriminatedUn
   z.strictObject({ action: z.literal("mission.cancel"), payload: Reasoned }),
   z.strictObject({ action: z.literal("mission.unblock"), payload: z.strictObject({ missionId: MissionIdSchema, resolutionBasis: Text.min(1) }) }),
   z.strictObject({
+    action: z.literal("mission.propose_revision"),
+    payload: z.strictObject({
+      missionId: MissionIdSchema,
+      proposal: z.strictObject({
+        requestId: NonEmptyIdSchema.transform(AsApprovalRequestId),
+        nextRevision: RevisionSchema,
+        newPolicy: PolicySchema.optional(),
+        rationale: Text.min(1),
+        expiresAtUtc: UtcTimestamp.nullable(),
+      }),
+    }),
+  }),
+  z.strictObject({
     action: z.literal("mission.revise"),
     payload: z.strictObject({
       missionId: MissionIdSchema,
