@@ -1,6 +1,9 @@
 import { request } from "node:http";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ReadJsonFile, RunCli } from "../../src/client/cli.ts";
 import { ControlClient } from "../../src/client/control-client.ts";
 import { DEFAULT_RUNTIME, RainbaseHost } from "../../src/host/rainbase-host.ts";
 import type { Result } from "../../src/state/index.ts";
@@ -119,5 +122,35 @@ describe.concurrent("Control boundary", { timeout: 30_000 }, () => {
     expect(applied.ok).toBe(true);
     const mission = await client.Send<Mission>({ action: "mission.inspect", payload: { missionId } });
     expect(mission.ok && [mission.data.currentRevisionId, mission.data.approvalConsumptions.length]).toEqual(["rev-2", 1]);
+  });
+
+  it("operates a mission from the command line through the control boundary", async (context) => {
+    const scope = ScopeOf(context);
+    const host = await StartHost(scope);
+    const definitionPath = join(scope.DataDir("rainbase-cli-files-"), "mission.json");
+    writeFileSync(definitionPath, JSON.stringify(HostMissionInput("m-cli", [{ id: "t1", kind: "analysis" }])));
+    const output: string[] = [];
+    const errors: string[] = [];
+    const run = (...args: string[]) =>
+      RunCli(args, {
+        env: { RAINBASE_HOST_TOKEN: AUTH_TOKEN, RAINBASE_SOCKET: host.socketPath },
+        write: (text) => {
+          output.push(text);
+        },
+        writeError: (text) => {
+          errors.push(text);
+        },
+        readJson: ReadJsonFile,
+        send: (socketPath, authToken, request) => new ControlClient({ socketPath, authToken }).Send<unknown>(request),
+      });
+    expect(await run("create", definitionPath)).toBe(0);
+    expect(await run("start", "m-cli")).toBe(0);
+    expect(await run("pause", "m-cli", "operator", "review")).toBe(0);
+    output.length = 0;
+    expect(await run("status", "m-cli")).toBe(0);
+    expect(JSON.parse(output.join(""))).toMatchObject({ missionStatus: "paused", scheduler: { status: "idle" } });
+    expect(await run("report", "m-cli")).toBe(1);
+    expect(errors.join("")).toContain("NO_REPORT_ARTIFACT");
+    expect(await run("create", join(scope.DataDir("rainbase-cli-missing-"), "absent.json"))).toBe(2);
   });
 });

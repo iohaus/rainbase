@@ -17,7 +17,8 @@
     "test:coverage": "vitest run --coverage",
     "bench:sqlite": "node tests/benchmarks/sqlite-contention.ts",
     "start": "node dist/host/main.js",
-    "dev": "node src/host/main.ts"
+    "dev": "node src/host/main.ts",
+    "cli": "node src/client/cli.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.4.2",
