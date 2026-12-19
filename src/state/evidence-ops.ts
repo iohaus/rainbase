@@ -110,14 +110,8 @@ export function BeginExternalOperation(
       }),
     );
   }
-  const existing = mission.externalOperations[input.operationId];
-  if (existing !== undefined && existing.operationKey !== input.operationKey) {
-    return Err(MakeError("integrity_failure", "OPERATION_KEY_MISMATCH", "Existing operation has a different operationKey"));
-  }
-  if (existing !== undefined && existing.status !== "failed") {
-    return Err(
-      MakeError("invalid_input", "OPERATION_NOT_REUSABLE", `External operation ${existing.operationId} is ${existing.status} and cannot be requested again`),
-    );
+  if (mission.externalOperations[input.operationId] !== undefined) {
+    return Err(MakeError("invalid_input", "DUPLICATE_OPERATION_ID", `External operation ${input.operationId} already exists`));
   }
   const op: ExternalOperationRecord = {
     operationId: input.operationId,
@@ -133,9 +127,7 @@ export function BeginExternalOperation(
     receiptDigest: null,
     note: null,
   };
-  const updatedAttempt: AttemptRecord = attempt.externalOperationIds.includes(input.operationId)
-    ? attempt
-    : { ...attempt, externalOperationIds: [...attempt.externalOperationIds, input.operationId] };
+  const updatedAttempt: AttemptRecord = { ...attempt, externalOperationIds: [...attempt.externalOperationIds, input.operationId] };
 
   const nextMission: Mission = {
     ...mission,
@@ -149,7 +141,7 @@ export function BeginExternalOperation(
     externalOperationId: input.operationId,
     approvalId: approval?.approvalId ?? null,
     causationId,
-    previousStatus: existing?.status ?? null,
+    previousStatus: null,
     nextStatus: "requested",
     details: { operationKey: input.operationKey, externalSystem: input.externalSystem, kind: input.kind },
   });

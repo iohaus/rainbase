@@ -15,6 +15,7 @@ import {
   MarkTaskReady,
   ReclaimExpiredLease,
   RecordExternalReceipt,
+  RejectTaskAttempt,
   RecordFinding,
   RecordSpecification,
   RecordVerificationResult,
@@ -177,21 +178,27 @@ describe("External operation settlement", () => {
       const again = BeginExternalOperation(settled, Operation("op-2"), COORDINATOR, At(90));
       expect(!again.ok && again.error).toMatchObject({ code: "OPERATION_ALREADY_APPLIED", details: { operationId: "op-1" } });
       expect(Code(BeginExternalOperation(settled, Operation("op-2", { appliesOnce: false }), COORDINATOR, At(90)))).toBe("ok");
-      expect(Code(BeginExternalOperation(settled, Operation("op-1", { appliesOnce: false }), COORDINATOR, At(90)))).toBe("OPERATION_NOT_REUSABLE");
+      expect(Code(BeginExternalOperation(settled, Operation("op-1", { appliesOnce: false }), COORDINATOR, At(90)))).toBe("DUPLICATE_OPERATION_ID");
     }
     expect(applied.externalOperations["op-1"]?.receiptDigest).toBe(SHA256Hex("receipt"));
   });
 
-  it("reuses the identity of a failed operation for its retry", () => {
-    const failed = Apply(SettleExternalOperation(InFlight(), AsOperationId("op-1"), "failed", "remote refused the write", null, COORDINATOR, At(80)));
-    const retried = Apply(BeginExternalOperation(failed, Operation("op-1"), COORDINATOR, At(90)));
-    expect(retried.externalOperations["op-1"]).toMatchObject({ status: "requested", note: null });
-    expect(Object.keys(retried.externalOperations)).toEqual(["op-1"]);
+  it("retries a failed operation from a new attempt as a new record with the same logical key, leaving the failed record untouched", () => {
+    let mission = Apply(SettleExternalOperation(InFlight(), AsOperationId("op-1"), "failed", "remote refused the write", null, COORDINATOR, At(80)));
+    mission = Apply(RejectTaskAttempt(mission, T2, AsAttemptId("a2"), "write failed", false, COORDINATOR, At(85)));
+    mission = Apply(BeginTaskAttempt(mission, { taskId: T2, workerId: AsWorkerId("w1"), attemptId: AsAttemptId("a2b"), leaseDurationMs: 1_000, inputDigest: SHA256Hex("a2b") }, COORDINATOR, At(90)));
+    const failedRecord = mission.externalOperations["op-1"];
+    expect(Code(BeginExternalOperation(mission, Operation("op-1", { attemptId: AsAttemptId("a2b") }), COORDINATOR, At(95)))).toBe("DUPLICATE_OPERATION_ID");
+    const retried = Apply(BeginExternalOperation(mission, Operation("op-2", { attemptId: AsAttemptId("a2b") }), COORDINATOR, At(95)));
+    expect(retried.externalOperations["op-1"]).toEqual(failedRecord);
+    expect(failedRecord).toMatchObject({ attemptId: "a2", status: "failed" });
+    expect(retried.externalOperations["op-2"]).toMatchObject({ attemptId: "a2b", status: "requested", operationKey: failedRecord?.operationKey, idempotencyKey: failedRecord?.idempotencyKey });
+    expect(retried.attempts["a2b"]?.externalOperationIds).toEqual(["op-2"]);
   });
 
   it("admits operations only from the live attempt, and never reuses an id for a different logical request", () => {
     const mission = InFlight();
-    expect(Code(BeginExternalOperation(mission, Operation("op-1", { operationKey: SHA256Hex("other request") }), COORDINATOR, At(90)))).toBe("OPERATION_KEY_MISMATCH");
+    expect(Code(BeginExternalOperation(mission, Operation("op-1", { operationKey: SHA256Hex("other request") }), COORDINATOR, At(90)))).toBe("DUPLICATE_OPERATION_ID");
     expect(Code(BeginExternalOperation(mission, Operation("op-2", { attemptId: AsAttemptId("a-ghost") }), COORDINATOR, At(90)))).toBe("UNKNOWN_ATTEMPT");
     const expired = Apply(ReclaimExpiredLease(mission, T2, COORDINATOR, At(5_000)));
     expect(Code(BeginExternalOperation(expired, Operation("op-3"), COORDINATOR, At(5_010)))).toBe("ATTEMPT_NOT_AUTHORIZED");
