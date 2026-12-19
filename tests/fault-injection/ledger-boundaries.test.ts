@@ -297,13 +297,13 @@ describe.concurrent("Crash at each ledger and artifact commit boundary", { timeo
       await new Promise((resolveWait) => setTimeout(resolveWait, 25));
     }
     expect(existsSync(join(dataDir, "host-ready"))).toBe(true);
-    const busy = await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-too-early")) });
+    const busy = await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-too-early")) });
     expect(!busy.ok && busy.error.code).toBe("HOST_LOCK_HELD");
     const exited = new Promise((resolveExit) => child.on("exit", resolveExit));
     child.kill("SIGKILL");
     await exited;
 
-    const host = Must(await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-takeover")) }));
+    const host = Must(await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-takeover")) }));
     try {
       expect(host.recoveryReports.map((report) => report.decisions.priorIncarnationId)).toEqual(["proc-killed-host"]);
     } finally {

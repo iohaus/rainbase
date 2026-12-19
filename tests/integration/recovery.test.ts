@@ -238,7 +238,7 @@ describe("Mission recovery after a process stop", () => {
     const dataDir = DataDir();
     CrashedMidRun(dataDir);
     const host = Must(
-      await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "test-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host")) }),
+      await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1", dataDir, authToken: "test-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host")) }),
     );
     try {
       expect(host.recoveryReports.map((report) => [report.missionId, report.decisions.retryableTaskIds])).toEqual([[RECOVERY_MISSION_ID, ["t2"]]]);
@@ -264,7 +264,7 @@ describe("Mission recovery after a process stop", () => {
     };
     const operations = { ReconcileOperations: () => Promise.resolve(Ok([])) };
     const host = Must(
-      await RainbaseHost.Start({ scheduling: "manual",
+      await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1",
         dataDir,
         authToken: "test-token",
         clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host-full")),

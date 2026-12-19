@@ -112,7 +112,7 @@ describe("RainbaseHost and ControlClient boundary", () => {
     let host: RainbaseHost | undefined;
 
     try {
-      const started = await RainbaseHost.Start({ scheduling: "manual",
+      const started = await RainbaseHost.Start({ scheduling: "manual", operatorId: "joe",
         dataDir,
         runsDir,
         runId: "host-test",
@@ -122,7 +122,7 @@ describe("RainbaseHost and ControlClient boundary", () => {
       if (!started.ok) return;
       host = started.value;
 
-      const secondHost = await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken });
+      const secondHost = await RainbaseHost.Start({ scheduling: "manual", operatorId: "joe", dataDir, authToken });
       expect(secondHost.ok).toBe(false);
       if (!secondHost.ok) {
         expect(secondHost.error.code).toBe("HOST_LOCK_HELD");
@@ -131,7 +131,6 @@ describe("RainbaseHost and ControlClient boundary", () => {
       const badClient = new ControlClient({
         socketPath: host.socketPath,
         authToken: "wrong-token",
-        actorId: "joe",
       });
       const unauth = await badClient.Send({ action: "mission.list" });
       expect(unauth.ok).toBe(false);
@@ -142,7 +141,6 @@ describe("RainbaseHost and ControlClient boundary", () => {
       const client = new ControlClient({
         socketPath: host.socketPath,
         authToken,
-        actorId: "joe",
       });
 
       const created = await client.Send({ action: "mission.create", payload: BuildMissionPayload() });

@@ -190,7 +190,7 @@ describe.concurrent("State backup and restore", { timeout: 30_000 }, () => {
     SeedMission(seeded.coordinator);
     seeded.Close();
     const host = Must(
-      await RainbaseHost.Start({ scheduling: "manual",
+      await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1",
         dataDir,
         authToken: "t",
         clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host-backup")),
@@ -202,9 +202,9 @@ describe.concurrent("State backup and restore", { timeout: 30_000 }, () => {
     expect(host.backupRuns.map((run) => run.result.ok)).toEqual([true, true]);
     const generations = Must(new StateBackup({ dataDir, backupRoot, retainGenerations: 3 }).ListGenerations());
     expect(generations).toHaveLength(2);
-    const unsafe = await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t", backup: { backupRoot, intervalMs: MAX_BACKUP_INTERVAL_MS + 1, retainGenerations: 3 } });
+    const unsafe = await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1", dataDir, authToken: "t", backup: { backupRoot, intervalMs: MAX_BACKUP_INTERVAL_MS + 1, retainGenerations: 3 } });
     expect(!unsafe.ok && unsafe.error.code).toBe("INVALID_BACKUP_INTERVAL");
-    const again = Must(await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t" }));
+    const again = Must(await RainbaseHost.Start({ scheduling: "manual", operatorId: "operator-1", dataDir, authToken: "t" }));
     await again.Close();
   });
 

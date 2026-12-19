@@ -9,12 +9,14 @@ async function Main(): Promise<void> {
   const dataDir = process.env["RAINBASE_DATA_DIR"] ?? DEFAULT_DATA_DIR;
   const runsDir = process.env["RAINBASE_RUNS_DIR"] ?? DEFAULT_RUNS_DIR;
   const authToken = process.env["RAINBASE_HOST_TOKEN"] ?? "";
+  const operatorId = process.env["RAINBASE_OPERATOR_ID"] ?? "";
 
   const started = await RainbaseHost.Start({
     dataDir,
     runsDir,
     runId: `host-${String(Date.now())}`,
     authToken,
+    operatorId,
   });
 
   if (!started.ok) {

@@ -61,6 +61,7 @@ async function StartHost(scope: TestScope, dataDir: string, executor: RecordingE
     await RainbaseHost.Start({
       dataDir,
       authToken: AUTH_TOKEN,
+      operatorId: HOST_OPERATOR.actorId,
       runtime: { ...DEFAULT_RUNTIME, tickIntervalMs: TICK_MS, shutdownGraceMs: 100, executors: () => [executor] },
     }),
   );
@@ -69,7 +70,7 @@ async function StartHost(scope: TestScope, dataDir: string, executor: RecordingE
 }
 
 function Client(host: RainbaseHost): ControlClient {
-  return new ControlClient({ socketPath: host.socketPath, authToken: AUTH_TOKEN, actorId: HOST_OPERATOR.actorId });
+  return new ControlClient({ socketPath: host.socketPath, authToken: AUTH_TOKEN });
 }
 
 async function Until(condition: () => Promise<boolean>, what: string): Promise<void> {

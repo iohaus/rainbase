@@ -48,6 +48,7 @@ const HTTP_INTERNAL_ERROR = 500;
 
 export interface RainbaseHostConfig {
   readonly dataDir: string;
+  readonly operatorId: string;
   readonly runsDir?: string;
   readonly runId?: string;
   readonly socketPath?: string;
@@ -139,6 +140,7 @@ export class RainbaseHost {
   private readonly lock: DataDirLock;
   private readonly clock: Clock;
   private readonly authToken: string;
+  private readonly operator: Actor;
   private readonly server: Server;
   recoveryReports: readonly MissionRecoveryReport[] = [];
   readonly backupRuns: BackupRun[] = [];
@@ -154,7 +156,7 @@ export class RainbaseHost {
     ledger: MissionLedger,
     lock: DataDirLock,
     clock: Clock,
-    authToken: string,
+    credentials: { readonly authToken: string; readonly operator: Actor },
     server: Server,
   ) {
     this.dataDir = dataDir;
@@ -168,7 +170,8 @@ export class RainbaseHost {
     this.ledger = ledger;
     this.lock = lock;
     this.clock = clock;
-    this.authToken = authToken;
+    this.authToken = credentials.authToken;
+    this.operator = credentials.operator;
     this.server = server;
   }
 
@@ -176,6 +179,11 @@ export class RainbaseHost {
     if (config.authToken.trim().length === 0) {
       return Err(MakeError("invalid_input", "MISSING_AUTH_TOKEN", "RainbaseHost requires a non-empty authToken"));
     }
+    const operatorId = ParseBrandedId(config.operatorId, "ActorId");
+    if (!operatorId.ok) {
+      return Err(MakeError("invalid_input", "INVALID_OPERATOR_ID", "RainbaseHost requires a valid operator id bound to its token"));
+    }
+    const operator: Actor = { actorId: operatorId.value, role: "human" };
     const dataDir = resolve(config.dataDir);
     mkdirSync(dataDir, { recursive: true });
     const clock = config.clock ?? CreateSystemMonotonicClock();
@@ -278,7 +286,7 @@ export class RainbaseHost {
       ledgerResult.value,
       lockResult.value,
       clock,
-      config.authToken,
+      { authToken: config.authToken, operator },
       server,
     );
     holder.host = host;
@@ -357,15 +365,7 @@ export class RainbaseHost {
     if (!TokensMatch(this.authToken, token)) {
       return Err(MakeError("authorization_violation", "INVALID_BEARER_TOKEN", "Invalid authentication token"));
     }
-    const rawActorId = req.headers["x-rainbase-actor-id"];
-    if (typeof rawActorId !== "string") {
-      return Err(MakeError("authorization_violation", "MISSING_ACTOR_ID", "Authenticated actor ID header is required"));
-    }
-    const parsedActorId = ParseBrandedId(rawActorId, "ActorId");
-    if (!parsedActorId.ok) {
-      return Err(MakeError("authorization_violation", "INVALID_ACTOR_ID", "Invalid actor ID header"));
-    }
-    return Ok({ actorId: parsedActorId.value, role: "human" });
+    return Ok(this.operator);
   }
 
   private async HandleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
