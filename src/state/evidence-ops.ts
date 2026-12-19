@@ -320,6 +320,9 @@ export function RecordFinding(
   clock: ClockReading,
   causationId: EventId | null = null,
 ): Result<MissionChange> {
+  if (mission.findings[finding.findingId] !== undefined) {
+    return Err(MakeError("invalid_input", "DUPLICATE_FINDING_ID", `Finding ${finding.findingId} already exists`));
+  }
   if (mission.snapshots[finding.snapshotId] === undefined) {
     return Err(MakeError("invalid_input", "UNKNOWN_SNAPSHOT", `Snapshot ${finding.snapshotId} does not exist`));
   }

@@ -202,4 +202,12 @@ describe("Findings", () => {
     const other: Mission = { ...mission, snapshots: { ...mission.snapshots, "snap-other": { ...(mission.snapshots[SNAPSHOT] ?? Missing()), snapshotId: AsSnapshotId("snap-other") } } };
     expect(Code(RecordFinding(other, Finding({ snapshotId: AsSnapshotId("snap-other") }), COORDINATOR, At(100)))).toBe("SNAPSHOT_MISMATCH");
   });
+
+  it("never replaces a recorded finding under the same id", () => {
+    const recorded = Apply(RecordFinding(WithEvidence(), Finding(), COORDINATOR, At(100)));
+    const rewrite = RecordFinding(recorded, Finding({ summary: "Nothing to see", outcome: "excluded_by_assumption" }), COORDINATOR, At(110));
+    expect(Code(rewrite)).toBe("DUPLICATE_FINDING_ID");
+    expect(recorded.findings["f-1"]).toMatchObject({ summary: "Lease can outlive its fence", outcome: "implementation_defect" });
+    expect(recorded.events.filter((event) => event.kind === "finding_recorded")).toHaveLength(1);
+  });
 });
