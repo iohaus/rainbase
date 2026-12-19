@@ -29,12 +29,14 @@ import {
 } from "../state/index.ts";
 import { ToolGateway, type ToolRegistration } from "../tools/gateway/index.ts";
 import type { ControlRequest, ControlResponse } from "./control-protocol.ts";
+import { ControlRequestSchema } from "./control-schema.ts";
 import { DataDirLock } from "./data-dir-lock.ts";
 import { MissionDriver } from "./mission-driver.ts";
 import { MissionReportExecutor } from "./mission-report.ts";
 import type { TaskExecutor } from "./task-executor.ts";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_REPORTED_ISSUES = 10;
 const RECOVERY_ACTOR: Actor = { actorId: "rainbase-recovery", role: "coordinator" };
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
@@ -401,16 +403,25 @@ export class RainbaseHost {
       return;
     }
 
-    let request: ControlRequest;
+    let body: unknown;
     try {
-      request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ControlRequest;
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
       res.statusCode = HTTP_BAD_REQUEST;
       res.end(JSON.stringify(this.MakeErrResponse(MakeError("invalid_input", "INVALID_JSON", "Malformed JSON body"))));
       return;
     }
+    const parsed = ControlRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      res.statusCode = HTTP_BAD_REQUEST;
+      const issues = parsed.error.issues.slice(0, MAX_REPORTED_ISSUES).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+      res.end(
+        JSON.stringify(this.MakeErrResponse(MakeError("invalid_input", "INVALID_CONTROL_REQUEST", "Control request does not match the protocol", { issues }))),
+      );
+      return;
+    }
 
-    const result = this.Dispatch(request, auth.value);
+    const result = this.Dispatch(parsed.data, auth.value);
     if (!result.ok) {
       res.statusCode = StatusForError(result.error);
       res.end(JSON.stringify(this.MakeErrResponse(result.error)));

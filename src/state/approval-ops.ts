@@ -269,7 +269,7 @@ export function RevokeHumanDecision(
 export interface ApplyRevisionInput {
   readonly nextRevision: MissionRevision;
   readonly approvalId: ApprovalId;
-  readonly newPolicy?: RunPolicy;
+  readonly newPolicy?: RunPolicy | undefined;
 }
 
 export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunPolicy): Result<ApprovalScope> {

@@ -35,7 +35,7 @@ export type ControlResponse<T> = ControlEnvelope<T> | ControlErrorEnvelope;
 export type ControlRequest =
   | { readonly action: "mission.create"; readonly payload: InitializeMissionInput }
   | { readonly action: "mission.inspect"; readonly payload: { readonly missionId: MissionId } }
-  | { readonly action: "mission.list"; readonly payload?: { readonly limit?: number; readonly offset?: number } }
+  | { readonly action: "mission.list"; readonly payload?: { readonly limit?: number | undefined; readonly offset?: number | undefined } | undefined }
   | { readonly action: "mission.start"; readonly payload: { readonly missionId: MissionId } }
   | { readonly action: "mission.pause"; readonly payload: { readonly missionId: MissionId; readonly reason: string } }
   | { readonly action: "mission.resume"; readonly payload: { readonly missionId: MissionId } }
@@ -74,6 +74,6 @@ export type ControlRequest =
     }
   | { readonly action: "artifact.inspect"; readonly payload: { readonly missionId: MissionId; readonly artifactId: ArtifactId } }
   | { readonly action: "artifact.verify"; readonly payload: { readonly missionId: MissionId; readonly artifactId: ArtifactId } }
-  | { readonly action: "events.list"; readonly payload: { readonly missionId: MissionId; readonly limit?: number; readonly offset?: number } }
+  | { readonly action: "events.list"; readonly payload: { readonly missionId: MissionId; readonly limit?: number | undefined; readonly offset?: number | undefined } }
   | { readonly action: "session.status"; readonly payload: { readonly missionId: MissionId } }
   | { readonly action: "report.export"; readonly payload: { readonly missionId: MissionId } };
