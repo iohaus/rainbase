@@ -12,7 +12,7 @@ import {
   type SnapshotId,
   type SourceSnapshot,
 } from "../../state/index.ts";
-import { BuildGitEnvironment } from "../git/index.ts";
+import { BuildGitEnvironment, FindGitExecutable } from "../git/index.ts";
 
 const FULL_COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 const GIT_TIMEOUT_MS = 10_000;
@@ -29,8 +29,12 @@ export interface BuildSnapshotOptions {
 }
 
 function RunGit(repoDir: string, args: readonly string[]): Result<string> {
+  const gitExecutable = FindGitExecutable();
+  if (!gitExecutable.ok) {
+    return gitExecutable;
+  }
   try {
-    const output = execFileSync("git", args, {
+    const output = execFileSync(gitExecutable.value, args, {
       cwd: repoDir,
       env: BuildGitEnvironment(),
       encoding: "utf8",

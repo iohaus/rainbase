@@ -154,7 +154,7 @@ export async function ExportBaseTree(
   targetDir: string,
   limits: TreeLimits = DEFAULT_TREE_LIMITS,
 ): Promise<Result<void>> {
-  const blobIds = [...new Set(base.filter((entry) => entry.kind !== "submodule").map((entry) => entry.objectId))].sort();
+  const blobIds = [...new Set(base.filter((entry) => entry.kind !== "submodule").map((entry) => entry.objectId))].sort((left, right) => left.localeCompare(right));
   let objects: ReadonlyMap<string, Buffer> = new Map();
   if (blobIds.length > 0) {
     const maxOutput = CheckedAdd(limits.maxTotalBytes, blobIds.length * BATCH_HEADER_OVERHEAD_BYTES, "exportOutputBytes");
