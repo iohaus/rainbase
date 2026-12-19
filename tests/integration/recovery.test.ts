@@ -127,7 +127,7 @@ describe("Mission recovery after a process stop", () => {
     Must(
       before.coordinator.BeginExternalOperation(
         RECOVERY_MISSION_ID,
-        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, requestArgs: { target: "x" } },
+        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, appliesOnce: true, requestArgs: { target: "x" } },
         COORDINATOR_ACTOR,
       ),
     );

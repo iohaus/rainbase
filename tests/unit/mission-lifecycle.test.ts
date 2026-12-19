@@ -174,7 +174,7 @@ describe("Mission completion", () => {
     mission = Apply(
       BeginExternalOperation(
         mission,
-        { operationId: AsOperationId("op-3"), operationKey: key, taskId: T3, attemptId: AsAttemptId("a3"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key },
+        { operationId: AsOperationId("op-3"), operationKey: key, taskId: T3, attemptId: AsAttemptId("a3"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, appliesOnce: true },
         COORDINATOR,
         At(32),
       ),

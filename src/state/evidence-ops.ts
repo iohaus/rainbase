@@ -30,6 +30,7 @@ export interface BeginExternalOperationInput {
   readonly externalSystem: string;
   readonly requestDigest: Digest;
   readonly idempotencyKey: string;
+  readonly appliesOnce: boolean;
   readonly requestArgs?: CanonicalValue;
 }
 
@@ -60,21 +61,44 @@ export function BeginExternalOperation(
   if (attempt.status !== "running" || !HoldsActiveLease(mission, input.taskId, attempt)) {
     return Err(MakeError("authorization_violation", "ATTEMPT_NOT_AUTHORIZED", "Attempt is not active or holds a stale lease"));
   }
-  const existingUnknown = Object.values(mission.externalOperations).find(
-    (op) => op.operationKey === input.operationKey && op.status === "unknown",
-  );
-  if (existingUnknown !== undefined) {
+  const sameKey = Object.values(mission.externalOperations)
+    .filter((op) => op.operationKey === input.operationKey)
+    .sort((left, right) => left.operationId.localeCompare(right.operationId));
+  const unknown = sameKey.find((op) => op.status === "unknown");
+  if (unknown !== undefined) {
     return Err(
       MakeError(
         "unknown_external",
         "UNKNOWN_OPERATION_BLOCKS_RETRY",
-        `External operation ${existingUnknown.operationId} has unknown outcome and must be settled first`,
+        `External operation ${unknown.operationId} has unknown outcome and must be settled first`,
       ),
+    );
+  }
+  const inFlight = sameKey.find((op) => op.status === "requested");
+  if (inFlight !== undefined) {
+    return Err(
+      MakeError("domain_outcome", "OPERATION_IN_FLIGHT", `External operation ${inFlight.operationId} for this request is still outstanding`, {
+        operationId: inFlight.operationId,
+      }),
+    );
+  }
+  const applied = sameKey.find((op) => op.status === "completed" || op.status === "reconciled");
+  if (input.appliesOnce && applied !== undefined) {
+    return Err(
+      MakeError("domain_outcome", "OPERATION_ALREADY_APPLIED", `External operation ${applied.operationId} already applied this exact request`, {
+        operationId: applied.operationId,
+        receiptDigest: applied.receiptDigest,
+      }),
     );
   }
   const existing = mission.externalOperations[input.operationId];
   if (existing !== undefined && existing.operationKey !== input.operationKey) {
     return Err(MakeError("integrity_failure", "OPERATION_KEY_MISMATCH", "Existing operation has a different operationKey"));
+  }
+  if (existing !== undefined && existing.status !== "failed") {
+    return Err(
+      MakeError("invalid_input", "OPERATION_NOT_REUSABLE", `External operation ${existing.operationId} is ${existing.status} and cannot be requested again`),
+    );
   }
   const op: ExternalOperationRecord = {
     operationId: input.operationId,

@@ -170,7 +170,7 @@ describe("Leases and fencing", () => {
     mission = Apply(
       BeginExternalOperation(
         mission,
-        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T1, attemptId: AsAttemptId("a1"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key },
+        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T1, attemptId: AsAttemptId("a1"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, appliesOnce: true },
         COORDINATOR,
         At(150),
       ),
@@ -205,7 +205,7 @@ describe("Interrupting and rejecting attempts", () => {
     mission = Apply(
       BeginExternalOperation(
         mission,
-        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T1, attemptId: AsAttemptId("a1"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key },
+        { operationId: AsOperationId("op-1"), operationKey: key, taskId: T1, attemptId: AsAttemptId("a1"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, appliesOnce: true },
         COORDINATOR,
         At(150),
       ),

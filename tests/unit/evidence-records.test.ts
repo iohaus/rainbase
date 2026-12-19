@@ -149,7 +149,7 @@ describe("External operation settlement", () => {
 
   function Operation(id: string, overrides: Partial<BeginExternalOperationInput> = {}): BeginExternalOperationInput {
     const key = SHA256Hex("write-1");
-    return { operationId: AsOperationId(id), operationKey: key, taskId: T2, attemptId: AsAttemptId("a2"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, ...overrides };
+    return { operationId: AsOperationId(id), operationKey: key, taskId: T2, attemptId: AsAttemptId("a2"), kind: "write@1", externalSystem: "remote", requestDigest: key, idempotencyKey: key, appliesOnce: true, ...overrides };
   }
 
   it("records a receipt once and reconciles only with receipt evidence", () => {
@@ -163,6 +163,30 @@ describe("External operation settlement", () => {
     expect(Code(SettleExternalOperation(reconciled, AsOperationId("op-1"), "failed", "changed mind", null, COORDINATOR, At(83)))).toBe("INVALID_OPERATION_STATUS");
     expect(Code(RecordExternalReceipt(mission, AsOperationId("op-ghost"), SHA256Hex("r"), COORDINATOR, At(84)))).toBe("UNKNOWN_OPERATION");
     expect(Code(SettleExternalOperation(mission, AsOperationId("op-ghost"), "failed", "n/a", null, COORDINATOR, At(84)))).toBe("UNKNOWN_OPERATION");
+  });
+
+  it("never begins a second execution of a logical operation that is still outstanding or already applied", () => {
+    const mission = InFlight();
+    expect(Code(BeginExternalOperation(mission, Operation("op-2"), COORDINATOR, At(71)))).toBe("OPERATION_IN_FLIGHT");
+    expect(Code(BeginExternalOperation(mission, Operation("op-1"), COORDINATOR, At(71)))).toBe("OPERATION_IN_FLIGHT");
+    expect(Code(BeginExternalOperation(mission, Operation("op-2", { operationKey: SHA256Hex("write-2") }), COORDINATOR, At(71)))).toBe("ok");
+
+    const completed = Apply(RecordExternalReceipt(mission, AsOperationId("op-1"), SHA256Hex("receipt"), COORDINATOR, At(80)));
+    const applied = Apply(SettleExternalOperation(completed, AsOperationId("op-1"), "reconciled", "receipt verified", null, COORDINATOR, At(81)));
+    for (const settled of [completed, applied]) {
+      const again = BeginExternalOperation(settled, Operation("op-2"), COORDINATOR, At(90));
+      expect(!again.ok && again.error).toMatchObject({ code: "OPERATION_ALREADY_APPLIED", details: { operationId: "op-1" } });
+      expect(Code(BeginExternalOperation(settled, Operation("op-2", { appliesOnce: false }), COORDINATOR, At(90)))).toBe("ok");
+      expect(Code(BeginExternalOperation(settled, Operation("op-1", { appliesOnce: false }), COORDINATOR, At(90)))).toBe("OPERATION_NOT_REUSABLE");
+    }
+    expect(applied.externalOperations["op-1"]?.receiptDigest).toBe(SHA256Hex("receipt"));
+  });
+
+  it("reuses the identity of a failed operation for its retry", () => {
+    const failed = Apply(SettleExternalOperation(InFlight(), AsOperationId("op-1"), "failed", "remote refused the write", null, COORDINATOR, At(80)));
+    const retried = Apply(BeginExternalOperation(failed, Operation("op-1"), COORDINATOR, At(90)));
+    expect(retried.externalOperations["op-1"]).toMatchObject({ status: "requested", note: null });
+    expect(Object.keys(retried.externalOperations)).toEqual(["op-1"]);
   });
 
   it("admits operations only from the live attempt, and never reuses an id for a different logical request", () => {

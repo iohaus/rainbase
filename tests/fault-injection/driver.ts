@@ -67,7 +67,7 @@ async function Main(): Promise<void> {
       Must(
         coordinator.BeginExternalOperation(
           RECOVERY_MISSION_ID,
-          { operationId: AsOperationId("op-t2"), operationKey, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: SHA256Hex(Must(Canonicalize(args))), idempotencyKey: operationKey, requestArgs: args },
+          { operationId: AsOperationId("op-t2"), operationKey, taskId: T2, attemptId: a2, kind: "remote_write@1", externalSystem: "remote", requestDigest: SHA256Hex(Must(Canonicalize(args))), idempotencyKey: operationKey, appliesOnce: true, requestArgs: args },
           COORDINATOR_ACTOR,
         ),
       );

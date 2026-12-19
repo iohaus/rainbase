@@ -26,7 +26,7 @@ import {
   type SourceSnapshot,
   type TaskDefinition,
 } from "../../src/state/index.ts";
-import { ToolGateway } from "../../src/tools/gateway/index.ts";
+import { ToolGateway, type ToolHandlerOutcome } from "../../src/tools/gateway/index.ts";
 
 const HUMAN_ACTOR: Actor = { actorId: "ezeo", role: "human" };
 const COORDINATOR_ACTOR: Actor = { actorId: "rainbase-coordinator", role: "coordinator" };
@@ -448,6 +448,57 @@ describe("Mediated ToolGateway authorization, scope isolation, and external-oper
       if (!staleLeaseCall.ok) {
         expect(staleLeaseCall.error.code).toBe("STALE_OR_INACTIVE_LEASE");
       }
+    } finally {
+      ledger?.Close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never starts a second execution of the same logical write while the first is still outstanding", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rainbase-gw-inflight-"));
+    let ledger: MissionLedger | undefined;
+    try {
+      const setup = SetupMissionFixture(dir);
+      ledger = setup.ledger;
+      const { gateway, coordinator } = setup;
+      const missionId = AsMissionId("m-gw");
+      let executions = 0;
+      const pending: ((outcome: ToolHandlerOutcome) => void)[] = [];
+      gateway.RegisterTool({
+        name: "remote.write",
+        version: "1.0.0",
+        capability: "write_workspace",
+        externalSystem: "remote",
+        mutatesExternalState: true,
+        requiresApproval: false,
+        Execute() {
+          executions += 1;
+          return new Promise<ToolHandlerOutcome>((resolve) => {
+            pending.push(resolve);
+          });
+        },
+      });
+      const request = { missionId, taskId: AsTaskId("t1"), attemptId: AsAttemptId("a1"), actor: AGENT_ACTOR, toolName: "remote.write", args: { path: "src/a.ts", content: "x" } };
+
+      const first = gateway.Invoke(request);
+      const second = await gateway.Invoke(request);
+      expect(!second.ok && second.error.code).toBe("OPERATION_IN_FLIGHT");
+      expect(executions).toBe(1);
+
+      pending[0]?.({ status: "succeeded", output: { written: true } });
+      expect((await first).ok).toBe(true);
+      const third = await gateway.Invoke(request);
+      expect(!third.ok && third.error.code).toBe("OPERATION_ALREADY_APPLIED");
+      expect(executions).toBe(1);
+
+      const mission = coordinator.InspectMission(missionId);
+      if (!mission.ok) throw new Error(mission.error.message);
+      const writes = Object.values(mission.value.externalOperations).filter((operation) => operation.kind === "remote.write@1.0.0");
+      expect(writes.map((operation) => operation.status)).toEqual(["reconciled"]);
+      expect(mission.value.events.filter((event) => event.kind === "tool_call_denied").map((event) => event.details["errorCode"])).toEqual([
+        "OPERATION_IN_FLIGHT",
+        "OPERATION_ALREADY_APPLIED",
+      ]);
     } finally {
       ledger?.Close();
       rmSync(dir, { recursive: true, force: true });

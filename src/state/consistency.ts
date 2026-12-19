@@ -112,6 +112,21 @@ export function ValidateMissionConsistency(mission: Mission): readonly Consisten
     }
   }
 
+  const unsettledKeys = new Set<string>();
+  const operations = Object.values(mission.externalOperations).sort((left, right) => left.operationId.localeCompare(right.operationId));
+  for (const operation of operations) {
+    if (operation.status !== "requested" && operation.status !== "unknown") {
+      continue;
+    }
+    if (unsettledKeys.has(operation.operationKey)) {
+      violations.push({
+        rule: "duplicate_unsettled_operation_key",
+        message: `operation ${operation.operationId} duplicates another unsettled operation with the same key`,
+      });
+    }
+    unsettledKeys.add(operation.operationKey);
+  }
+
   if (mission.status === "completed") {
     const reportDurable =
       mission.finalReportArtifactId !== null &&

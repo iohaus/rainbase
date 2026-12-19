@@ -3,6 +3,7 @@ import {
   AsArtifactId,
   AsAttemptId,
   AsMissionRevisionId,
+  AsOperationId,
   AsPolicyId,
   AsPropertyId,
   AsSpecId,
@@ -13,6 +14,7 @@ import {
   MarkTaskReady,
   SHA256Hex,
   ValidateMissionConsistency,
+  type ExternalOperationRecord,
   type Mission,
   type VerificationRecord,
 } from "../../src/state/index.ts";
@@ -52,6 +54,24 @@ function Healthy(): Mission {
   return { ...mission, verifications: { v1: verification } };
 }
 
+function Operation(id: string, status: ExternalOperationRecord["status"]): ExternalOperationRecord {
+  const key = SHA256Hex("one logical write");
+  return {
+    operationId: AsOperationId(id),
+    operationKey: key,
+    taskId: T3,
+    attemptId: AsAttemptId("a3"),
+    kind: "write@1",
+    externalSystem: "remote",
+    requestDigest: key,
+    idempotencyKey: key,
+    requestArgs: null,
+    status,
+    receiptDigest: null,
+    note: null,
+  };
+}
+
 function With<K extends keyof Mission>(mission: Mission, key: K, value: Mission[K]): Mission {
   return { ...mission, [key]: value };
 }
@@ -63,6 +83,12 @@ function Rules(mission: Mission): readonly string[] {
 describe("Mission consistency checks", () => {
   it("accept a healthy mission with committed work, a live attempt and a valid verification", () => {
     expect(Rules(Healthy())).toEqual([]);
+  });
+
+  it("allow one unsettled operation per logical key, alongside settled attempts at the same key", () => {
+    const base = Healthy();
+    const history = { "op-a": Operation("op-a", "failed"), "op-b": Operation("op-b", "reconciled"), "op-c": Operation("op-c", "requested") };
+    expect(Rules(With(base, "externalOperations", history))).toEqual([]);
   });
 
   it("detect each kind of corrupted state that must never be committed or loaded", () => {
@@ -90,6 +116,7 @@ describe("Mission consistency checks", () => {
       ["undefined_required_property", With(base, "revisions", { ...base.revisions, [base.currentRevisionId]: { ...revision, requiredPropertyIds: [AsPropertyId("p-ghost")] } })],
       ["attempt_revision_mismatch", With(base, "attempts", { ...base.attempts, a3: { ...Present(base.attempts["a3"]), createdInRevision: AsMissionRevisionId("rev-old") } })],
       ["artifact_revision_mismatch", With(base, "artifacts", { ...base.artifacts, "x-t2": { ...Present(base.artifacts["x-t2"]), createdInRevision: AsMissionRevisionId("rev-old") } })],
+      ["duplicate_unsettled_operation_key", With(base, "externalOperations", { "op-a": Operation("op-a", "requested"), "op-b": Operation("op-b", "unknown") })],
     ];
     for (const [rule, corrupted] of cases) {
       expect(Rules(corrupted), rule).toContain(rule);
