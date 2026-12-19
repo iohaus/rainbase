@@ -112,7 +112,7 @@ describe("RainbaseHost and ControlClient boundary", () => {
     let host: RainbaseHost | undefined;
 
     try {
-      const started = await RainbaseHost.Start({
+      const started = await RainbaseHost.Start({ scheduling: "manual",
         dataDir,
         runsDir,
         runId: "host-test",
@@ -122,7 +122,7 @@ describe("RainbaseHost and ControlClient boundary", () => {
       if (!started.ok) return;
       host = started.value;
 
-      const secondHost = await RainbaseHost.Start({ dataDir, authToken });
+      const secondHost = await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken });
       expect(secondHost.ok).toBe(false);
       if (!secondHost.ok) {
         expect(secondHost.error.code).toBe("HOST_LOCK_HELD");

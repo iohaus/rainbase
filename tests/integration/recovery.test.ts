@@ -234,17 +234,17 @@ describe("Mission recovery after a process stop", () => {
     expect(Mission(after).tasks[T2]?.status).toBe("retryable");
   });
 
-  it("recovers missions when the host starts on a data directory left by a stopped process", async () => {
+  it("recovers missions at host start-up with the host's own gateway and Omega runtime, recording no limitations", async () => {
     const dataDir = DataDir();
     CrashedMidRun(dataDir);
     const host = Must(
-      await RainbaseHost.Start({ dataDir, authToken: "test-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host")) }),
+      await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "test-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host")) }),
     );
     try {
       expect(host.recoveryReports.map((report) => [report.missionId, report.decisions.retryableTaskIds])).toEqual([[RECOVERY_MISSION_ID, ["t2"]]]);
-      expect(host.recoveryReports[0]).toMatchObject({ operationsReconciled: false, omegaInspected: false });
+      expect(host.recoveryReports[0]).toMatchObject({ operationsReconciled: true, omegaInspected: true });
       const limitations = Must(host.coordinator.InspectMission(RECOVERY_MISSION_ID)).events.filter((event) => event.kind === "recovery_limitations");
-      expect(limitations.map((event) => event.details)).toEqual([expect.objectContaining({ operationsReconciled: false, omegaInspected: false })]);
+      expect(limitations).toEqual([]);
     } finally {
       await host.Close();
     }
@@ -264,7 +264,7 @@ describe("Mission recovery after a process stop", () => {
     };
     const operations = { ReconcileOperations: () => Promise.resolve(Ok([])) };
     const host = Must(
-      await RainbaseHost.Start({
+      await RainbaseHost.Start({ scheduling: "manual",
         dataDir,
         authToken: "test-token",
         clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-host-full")),

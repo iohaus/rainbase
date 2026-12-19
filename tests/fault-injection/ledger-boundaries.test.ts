@@ -34,6 +34,7 @@ import {
 } from "../support/recovery-fixtures.ts";
 import { ScopeOf, type TestScope } from "../support/test-scope.ts";
 
+const CHILD_HOST_READY_POLLS = 800;
 const DRIVER = join(import.meta.dirname, "driver.ts");
 const CHILD_ENV = { ...process.env, NODE_COMPILE_CACHE: join(import.meta.dirname, "..", "..", "node_modules", ".cache", "node-compile") };
 
@@ -292,17 +293,17 @@ describe.concurrent("Crash at each ledger and artifact commit boundary", { timeo
     seeded.Close();
 
     const child = spawn(process.execPath, [DRIVER, "host_holding_lock", dataDir], { stdio: "ignore", env: CHILD_ENV });
-    for (let attempt = 0; attempt < 200 && !existsSync(join(dataDir, "host-ready")); attempt += 1) {
+    for (let attempt = 0; attempt < CHILD_HOST_READY_POLLS && !existsSync(join(dataDir, "host-ready")); attempt += 1) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 25));
     }
     expect(existsSync(join(dataDir, "host-ready"))).toBe(true);
-    const busy = await RainbaseHost.Start({ dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-too-early")) });
+    const busy = await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-too-early")) });
     expect(!busy.ok && busy.error.code).toBe("HOST_LOCK_HELD");
     const exited = new Promise((resolveExit) => child.on("exit", resolveExit));
     child.kill("SIGKILL");
     await exited;
 
-    const host = Must(await RainbaseHost.Start({ dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-takeover")) }));
+    const host = Must(await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "t", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-takeover")) }));
     try {
       expect(host.recoveryReports.map((report) => report.decisions.priorIncarnationId)).toEqual(["proc-killed-host"]);
     } finally {

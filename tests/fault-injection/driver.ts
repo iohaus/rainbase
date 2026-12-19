@@ -27,7 +27,7 @@ async function Main(): Promise<void> {
   }
   if (scenario === "host_holding_lock") {
     const { RainbaseHost } = await import("../../src/host/rainbase-host.ts");
-    await RainbaseHost.Start({ dataDir, authToken: "fault-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-killed-host")) });
+    await RainbaseHost.Start({ scheduling: "manual", dataDir, authToken: "fault-token", clock: CreateSystemMonotonicClock(AsProcessIncarnationId("proc-killed-host")) });
     writeFileSync(join(dataDir, "host-ready"), "ready\n");
     await new Promise(() => undefined);
     return;

@@ -13,19 +13,26 @@ import {
 import { RunLogProjector } from "../events/run-log-projector.ts";
 import { BackupScheduler, StateBackup, type BackupRun } from "../persistence/backup/state-backup.ts";
 import { MissionLedger } from "../persistence/ledger/mission-ledger.ts";
+import { OmegaRunner, type OmegaRoleSpec, type OmegaTextModelHandler } from "../runtime/omega/index.ts";
 import {
   CreateSystemMonotonicClock,
   Err,
   MakeError,
   Ok,
   ParseBrandedId,
+  SHA256Hex,
   type Actor,
   type Clock,
+  type Digest,
   type RainbaseError,
   type Result,
 } from "../state/index.ts";
+import { ToolGateway, type ToolRegistration } from "../tools/gateway/index.ts";
 import type { ControlRequest, ControlResponse } from "./control-protocol.ts";
 import { DataDirLock } from "./data-dir-lock.ts";
+import { MissionDriver } from "./mission-driver.ts";
+import { MissionReportExecutor } from "./mission-report.ts";
+import type { TaskExecutor } from "./task-executor.ts";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
 const RECOVERY_ACTOR: Actor = { actorId: "rainbase-recovery", role: "coordinator" };
@@ -46,7 +53,37 @@ export interface RainbaseHostConfig {
   readonly clock?: Clock;
   readonly backup?: HostBackupConfig;
   readonly recovery?: HostRecoveryConfig;
+  readonly runtime?: HostRuntimeConfig;
+  readonly scheduling?: "continuous" | "manual";
 }
+
+export interface HostServices {
+  readonly coordinator: MissionCoordinator;
+  readonly gateway: ToolGateway;
+  readonly omega: OmegaRunner;
+}
+
+export interface HostRuntimeConfig {
+  readonly roles: readonly OmegaRoleSpec[];
+  readonly crewConfigDigest: Digest;
+  readonly modelHandlers: readonly OmegaTextModelHandler[];
+  readonly workerId: string;
+  readonly taskTimeoutMs: number;
+  readonly tickIntervalMs: number;
+  readonly shutdownGraceMs: number;
+  readonly tools?: (services: HostServices) => readonly ToolRegistration[];
+  readonly executors?: (services: HostServices) => readonly TaskExecutor[];
+}
+
+export const DEFAULT_RUNTIME: HostRuntimeConfig = {
+  roles: [],
+  crewConfigDigest: SHA256Hex("rainbase.crew/none"),
+  modelHandlers: [],
+  workerId: "host-worker-1",
+  taskTimeoutMs: 300_000,
+  tickIntervalMs: 1_000,
+  shutdownGraceMs: 5_000,
+};
 
 export interface HostRecoveryConfig {
   readonly operations?: OperationReconciler;
@@ -91,6 +128,11 @@ export class RainbaseHost {
   readonly dataDir: string;
   readonly socketPath: string;
   readonly coordinator: MissionCoordinator;
+  readonly gateway: ToolGateway;
+  readonly omega: OmegaRunner;
+  readonly driver: MissionDriver;
+  private readonly shutdownGraceMs: number;
+  private readonly continuous: boolean;
   private readonly ledger: MissionLedger;
   private readonly lock: DataDirLock;
   private readonly clock: Clock;
@@ -105,6 +147,8 @@ export class RainbaseHost {
     dataDir: string,
     socketPath: string,
     coordinator: MissionCoordinator,
+    services: { readonly gateway: ToolGateway; readonly omega: OmegaRunner; readonly driver: MissionDriver },
+    runtime: { readonly shutdownGraceMs: number; readonly continuous: boolean },
     ledger: MissionLedger,
     lock: DataDirLock,
     clock: Clock,
@@ -114,6 +158,11 @@ export class RainbaseHost {
     this.dataDir = dataDir;
     this.socketPath = socketPath;
     this.coordinator = coordinator;
+    this.gateway = services.gateway;
+    this.omega = services.omega;
+    this.driver = services.driver;
+    this.shutdownGraceMs = runtime.shutdownGraceMs;
+    this.continuous = runtime.continuous;
     this.ledger = ledger;
     this.lock = lock;
     this.clock = clock;
@@ -153,15 +202,56 @@ export class RainbaseHost {
         : { ledger: ledgerResult.value, artifacts: artifactStore, clock, runLog },
     );
 
+    const runtime = config.runtime ?? DEFAULT_RUNTIME;
+    const omegaResult = await OmegaRunner.Open({
+      dataDir,
+      coordinator,
+      roles: runtime.roles,
+      crewConfigDigest: runtime.crewConfigDigest,
+      modelHandlers: runtime.modelHandlers,
+      workerId: runtime.workerId,
+      designatedRecoveryWorker: true,
+      taskTimeoutMs: runtime.taskTimeoutMs,
+    });
+    if (!omegaResult.ok) {
+      ledgerResult.value.Close();
+      lockResult.value.Release();
+      return omegaResult;
+    }
+    const omega = omegaResult.value;
+    const release = (): void => {
+      omega.Close();
+      ledgerResult.value.Close();
+      lockResult.value.Release();
+    };
+    const gateway = new ToolGateway(coordinator);
+    const services: HostServices = { coordinator, gateway, omega };
+    for (const tool of runtime.tools?.(services) ?? []) {
+      const registered = gateway.RegisterTool(tool);
+      if (!registered.ok) {
+        release();
+        return registered;
+      }
+    }
+    const driver = MissionDriver.Create({
+      coordinator,
+      clock,
+      executors: [new MissionReportExecutor(), ...(runtime.executors?.(services) ?? [])],
+      tickIntervalMs: runtime.tickIntervalMs,
+    });
+    if (!driver.ok) {
+      release();
+      return driver;
+    }
+
     const recovery = await new RecoveryReconciler({
       coordinator,
       actor: RECOVERY_ACTOR,
-      ...(config.recovery?.operations !== undefined ? { operations: config.recovery.operations } : {}),
-      ...(config.recovery?.omega !== undefined ? { omega: config.recovery.omega } : {}),
+      operations: config.recovery?.operations ?? gateway,
+      omega: config.recovery?.omega ?? omega,
     }).RecoverAll();
     if (!recovery.ok) {
-      ledgerResult.value.Close();
-      lockResult.value.Release();
+      release();
       return recovery;
     }
 
@@ -181,6 +271,8 @@ export class RainbaseHost {
       dataDir,
       socketPath,
       coordinator,
+      { gateway, omega, driver: driver.value },
+      { shutdownGraceMs: runtime.shutdownGraceMs, continuous: (config.scheduling ?? "continuous") === "continuous" },
       ledgerResult.value,
       lockResult.value,
       clock,
@@ -198,8 +290,7 @@ export class RainbaseHost {
         },
       );
       if (!scheduler.ok) {
-        ledgerResult.value.Close();
-        lockResult.value.Release();
+        release();
         return scheduler;
       }
       await scheduler.value.RunNow();
@@ -216,10 +307,13 @@ export class RainbaseHost {
         });
       });
       chmodSync(socketPath, 0o600);
+      if (host.continuous) {
+        host.driver.Start();
+      }
       return Ok(host);
     } catch (error: unknown) {
-      ledgerResult.value.Close();
-      lockResult.value.Release();
+      await host.backupScheduler?.Stop();
+      release();
       return Err(
         MakeError("persistence_failure", "HOST_LISTEN_FAILED", "Failed to bind RainbaseHost Unix socket", {
           socketPath,
@@ -429,6 +523,7 @@ export class RainbaseHost {
           missionStatus: mission.value.status,
           needsHumanDecision: mission.value.needsHumanDecision,
           session: mission.value.session,
+          scheduler: this.driver.State(),
         });
       }
       case "report.export": {
@@ -458,6 +553,7 @@ export class RainbaseHost {
       return;
     }
     this.closed = true;
+    await this.driver.Stop(this.shutdownGraceMs);
     await new Promise<void>((resolveClose) => {
       this.server.close(() => {
         resolveClose();
@@ -470,6 +566,7 @@ export class RainbaseHost {
     if (existsSync(this.socketPath)) {
       unlinkSync(this.socketPath);
     }
+    this.omega.Close();
     this.ledger.Close();
     this.lock.Release();
   }
