@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   ActivePolicy,
@@ -107,6 +108,23 @@ describe("Mission revision authority", () => {
     const two = RevisionApprovalScopeFor(Revision(mission, { approvalId: null }), policy);
     expect(one.ok && two.ok && one.value.scopeDigest === two.value.scopeDigest).toBe(true);
     expect(one.ok && one.value).toMatchObject({ actionKind: "mission_revision", targetRefs: ["rev-2"] });
+  });
+
+  it("does not depend on the order in which set-valued fields are listed", async () => {
+    const mission = Launched();
+    const policy = TighterPolicy(mission);
+    const scopes = fc.uniqueArray(fc.stringMatching(/^\/w\/[a-z]{1,6}$/), { maxLength: 5 });
+    await fc.assert(
+      fc.property(scopes, scopes, fc.uniqueArray(fc.constantFrom(T1, T2), { maxLength: 2 }), (writeScope, networkScope, requiredTaskIds) => {
+        const forward = RevisionApprovalScopeFor(Revision(mission, { requiredTaskIds }), { ...policy, writeScope, networkScope });
+        const reversed = RevisionApprovalScopeFor(Revision(mission, { requiredTaskIds: [...requiredTaskIds].reverse() }), {
+          ...policy,
+          writeScope: [...writeScope].reverse(),
+          networkScope: [...networkScope].reverse(),
+        });
+        expect(forward.ok && reversed.ok && forward.value.scopeDigest === reversed.value.scopeDigest).toBe(true);
+      }),
+    );
   });
 
   it("validates a new policy as strictly as mission creation and never replaces an existing policy", () => {

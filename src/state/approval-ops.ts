@@ -263,7 +263,7 @@ export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunP
   }
   const canonicalPolicy: CanonicalValue = {
     allowDynamicPlanning: policy.allowDynamicPlanning,
-    allowedMediaTypes: [...policy.allowedMediaTypes],
+    allowedMediaTypes: Sorted(policy.allowedMediaTypes),
     artifactLimit: policy.artifactLimit,
     checkerCpuLimit: policy.checkerCpuLimit,
     checkerMemoryMb: policy.checkerMemoryMb,
@@ -273,14 +273,14 @@ export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunP
     maxArtifactBytes: policy.maxArtifactBytes,
     maxEvidenceGapSeconds: policy.maxEvidenceGapSeconds,
     missionDeadlineMs: policy.missionDeadlineMs,
-    networkScope: [...policy.networkScope],
+    networkScope: Sorted(policy.networkScope),
     policyId: policy.policyId,
     remediationEnvelopeDigest: envelopeDigest === null ? null : envelopeDigest.value,
     retryLimit: policy.retryLimit,
     taskTimeoutMs: policy.taskTimeoutMs,
     tokenBudget: policy.tokenBudget,
     workerLimit: policy.workerLimit,
-    writeScope: [...policy.writeScope],
+    writeScope: Sorted(policy.writeScope),
   };
   const canonicalRevision: CanonicalValue = {
     createdAtUtc: revision.createdAtUtc,
@@ -291,8 +291,8 @@ export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunP
     parentRevisionId: revision.parentRevisionId,
     policyId: revision.policyId,
     priorEvidenceNote: revision.priorEvidenceNote,
-    requiredPropertyIds: [...revision.requiredPropertyIds],
-    requiredTaskIds: [...revision.requiredTaskIds],
+    requiredPropertyIds: Sorted(revision.requiredPropertyIds),
+    requiredTaskIds: Sorted(revision.requiredTaskIds),
     revisionId: revision.revisionId,
     targetRule: revision.targetRule,
   };
@@ -301,6 +301,10 @@ export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunP
     return digest;
   }
   return Ok({ actionKind: MISSION_REVISION_ACTION, scopeDigest: digest.value, targetRefs: [revision.revisionId] });
+}
+
+function Sorted(values: readonly string[]): readonly string[] {
+  return [...values].sort((left, right) => left.localeCompare(right));
 }
 
 function ResolveRevisionPolicy(mission: Mission, revision: MissionRevision, newPolicy: RunPolicy | undefined): Result<RunPolicy> {
