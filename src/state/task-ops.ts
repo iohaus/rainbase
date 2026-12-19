@@ -650,6 +650,9 @@ export function RejectTaskAttempt(
   if (task.status !== "running") {
     return Err(MakeError("domain_outcome", "TASK_NOT_RUNNING", `Cannot reject task in status ${task.status}`));
   }
+  if ((attempt.status !== "running" && attempt.status !== "output_verified") || !HoldsActiveLease(mission, taskId, attempt)) {
+    return Err(MakeError("authorization_violation", "STALE_FENCE", "Only the attempt holding the current lease can be rejected"));
+  }
   const nextFence = CheckedAdd(task.fenceCounter, 1, "rejectFence");
   if (!nextFence.ok) {
     return nextFence;
@@ -709,6 +712,9 @@ export function InterruptTaskAttempt(
   }
   if (attempt.status !== "running" && attempt.status !== "output_verified") {
     return Err(MakeError("domain_outcome", "ATTEMPT_NOT_ACTIVE", `Cannot interrupt attempt in status ${attempt.status}`));
+  }
+  if (!HoldsActiveLease(mission, taskId, attempt)) {
+    return Err(MakeError("authorization_violation", "STALE_FENCE", "Only the attempt holding the current lease can be interrupted"));
   }
   const hasUncertainOp = attempt.externalOperationIds.some((opId) => {
     const op = mission.externalOperations[opId];
