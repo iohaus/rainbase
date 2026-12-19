@@ -35,6 +35,7 @@ export interface RecoveryDecisions {
   readonly newIncarnationId: string;
   readonly committedTaskIds: readonly string[];
   readonly invalidatedLeaseTaskIds: readonly string[];
+  readonly restoredWorkerIds: readonly string[];
   readonly interruptedAttemptIds: readonly string[];
   readonly uncertainAttemptIds: readonly string[];
   readonly retryableTaskIds: readonly string[];
@@ -148,8 +149,13 @@ export function RecoverMission(
   }
 
   const nextWorkers: Record<string, WorkerRecord> = {};
+  const restoredWorkers: string[] = [];
   for (const [workerId, worker] of Object.entries(mission.workers)) {
-    nextWorkers[workerId] = { ...worker, status: worker.status === "busy" ? "lost" : worker.status, activeAttemptId: null };
+    const restore = worker.status === "busy" || worker.status === "lost";
+    if (restore) {
+      restoredWorkers.push(workerId);
+    }
+    nextWorkers[workerId] = { ...worker, status: restore ? "available" : worker.status, activeAttemptId: null };
   }
 
   const artifacts = CheckArtifacts(mission, observations);
@@ -177,6 +183,7 @@ export function RecoverMission(
     newIncarnationId: newClock.processIncarnation,
     committedTaskIds: Sorted(Object.values(nextTasks).filter((task) => task.status === "committed").map((task) => task.taskId)),
     invalidatedLeaseTaskIds: Sorted(invalidatedLeases),
+    restoredWorkerIds: Sorted(restoredWorkers),
     interruptedAttemptIds: Sorted(interrupted),
     uncertainAttemptIds: Sorted(uncertain),
     retryableTaskIds: Sorted(retryable),

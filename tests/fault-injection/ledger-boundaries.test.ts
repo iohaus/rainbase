@@ -179,8 +179,8 @@ describe.concurrent("Crash at each ledger and artifact commit boundary", () => {
     const report = await Recover(stores);
     expect(report.decisions).toMatchObject({ interruptedAttemptIds: ["a2"], retryableTaskIds: ["t2"] });
     expect(MissionOf(stores).tasks[T2]?.committedArtifactId).toBeNull();
-    expect(MissionOf(stores).workers["w2"]?.status).toBe("lost");
-    const retry = StartAttempt(stores.coordinator, T2, "a3", "w1");
+    expect(MissionOf(stores).workers["w2"]?.status).toBe("available");
+    const retry = StartAttempt(stores.coordinator, T2, "a3", "w2");
     CommitOutput(stores.coordinator, T2, retry, PublishOutput(stores.coordinator, retry, "x-t2-retry"));
     expect(MissionOf(stores).tasks[T2]?.committedArtifactId).toBe("x-t2-retry");
     ExpectSafeState(stores);

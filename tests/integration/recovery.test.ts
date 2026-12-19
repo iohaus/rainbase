@@ -85,6 +85,7 @@ describe("Mission recovery after a process stop", () => {
       newIncarnationId: "proc-after",
       committedTaskIds: ["t1"],
       invalidatedLeaseTaskIds: ["t2"],
+      restoredWorkerIds: ["w2"],
       interruptedAttemptIds: ["a2"],
       uncertainAttemptIds: [],
       retryableTaskIds: ["t2"],
@@ -111,6 +112,10 @@ describe("Mission recovery after a process stop", () => {
 
     const again = Must(await new RecoveryReconciler({ coordinator: after.coordinator, actor: COORDINATOR_ACTOR }).RecoverAll());
     expect(again).toHaveLength(0);
+
+    expect(mission.workers["w2"]?.status).toBe("available");
+    const retry = StartAttempt(after.coordinator, T2, "a3", "w2");
+    expect(Mission(after).attempts[retry]?.status).toBe("running");
   });
 
   it("turns an interrupted external call into an unknown outcome that blocks blind retries until it is reconciled", async () => {
