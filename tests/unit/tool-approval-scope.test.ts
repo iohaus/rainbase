@@ -1,6 +1,6 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AsTaskId } from "../../src/state/index.ts";
+import { AsTaskId, Canonicalize, SHA256Hex } from "../../src/state/index.ts";
 import { ComputeToolApprovalScope, type ToolApprovalScopeInput } from "../../src/tools/gateway/index.ts";
 
 const BASE: ToolApprovalScopeInput = {
@@ -49,8 +49,20 @@ describe("Tool approval scope", () => {
     expect(new Set(digests).size).toBe(variants.length);
   });
 
-  it("binds the approval to the task it was requested for", () => {
+  it("returns the exact document its digest is computed from, naming reads and writes separately", () => {
     const scope = ComputeToolApprovalScope(BASE);
-    expect(scope.ok && scope.value).toEqual({ actionKind: "create_pull_request", scopeDigest: DigestOf(BASE), targetRefs: ["t1"] });
+    if (!scope.ok) throw new Error(scope.error.message);
+    expect(scope.value).toMatchObject({ actionKind: "create_pull_request", targetRefs: ["t1"] });
+    expect(scope.value.scopeDocument).toEqual({
+      actionKind: "create_pull_request",
+      args: { branch: "fix/sq-1" },
+      readPaths: ["/w/src/a.ts"],
+      targetUrls: ["https://sonarcloud.io/api/issues"],
+      taskId: "t1",
+      tool: "github.open_pr@2.0.0",
+      writePaths: ["/w/src/b.ts"],
+    });
+    const serialized = Canonicalize(scope.value.scopeDocument);
+    expect(serialized.ok && SHA256Hex(serialized.value)).toBe(scope.value.scopeDigest);
   });
 });

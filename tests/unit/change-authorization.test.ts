@@ -7,7 +7,7 @@ import {
   AsChangeId,
   AuthorizeCodeChange,
   BeginCodeChangeExecution,
-  ChangeApprovalTargetFor,
+  ChangeApprovalScopeFor,
   ClassifySensitivePath,
   EvaluateChangeProposal,
   EvaluateRepositoryAction,
@@ -54,7 +54,7 @@ function GrantApproval(
   suffix: string,
   options: { readonly decision?: "approved" | "rejected" | "deferred"; readonly expiresAtUtc?: string | null } = {},
 ): { readonly mission: Mission; readonly approvalId: ReturnType<typeof AsApprovalId> } {
-  const target = ChangeApprovalTargetFor(change);
+  const target = ChangeApprovalScopeFor(change);
   const requestId = AsApprovalRequestId(`req-${suffix}`);
   const approvalId = AsApprovalId(`apr-${suffix}`);
   const requested = Apply(
@@ -67,6 +67,7 @@ function GrantApproval(
         requestedBy: COORDINATOR,
         actionKind: target.actionKind,
         scopeDigest: target.scopeDigest,
+        scopeDocument: target.scopeDocument,
         targetRefs: target.targetRefs,
         rationale: "Change is outside the pre-authorized envelope",
         blocking: true,

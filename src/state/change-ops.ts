@@ -25,6 +25,7 @@ import {
   type Actor,
   type ActorRole,
   type ApprovalConsumption,
+  type ApprovalScope,
   type CandidateCommit,
   type ChangeAuthorization,
   type ChangeCheckResult,
@@ -60,11 +61,6 @@ export interface ChangeProposal {
   readonly declaredRisk: DeclaredRisk;
 }
 
-export interface ChangeApprovalTarget {
-  readonly actionKind: string;
-  readonly scopeDigest: Digest;
-  readonly targetRefs: readonly string[];
-}
 
 export interface AuthorizeCodeChangeInput {
   readonly changeId: ChangeId;
@@ -86,8 +82,8 @@ interface ChangeScopeFields {
   readonly declaredRisk: DeclaredRisk;
 }
 
-export function ComputeChangeScopeDigest(change: ChangeScopeFields): Result<Digest> {
-  const canonical: CanonicalValue = {
+function ChangeScopeDocument(change: ChangeScopeFields): CanonicalValue {
+  return {
     acceptanceCriteria: change.acceptanceCriteria,
     changeId: change.changeId,
     createdInRevision: change.createdInRevision,
@@ -99,13 +95,17 @@ export function ComputeChangeScopeDigest(change: ChangeScopeFields): Result<Dige
     requiredChecks: [...change.requiredChecks],
     snapshotId: change.snapshotId,
   };
-  return ComputeScopeDigest(canonical);
 }
 
-export function ChangeApprovalTargetFor(change: ChangeRecord): ChangeApprovalTarget {
+export function ComputeChangeScopeDigest(change: ChangeScopeFields): Result<Digest> {
+  return ComputeScopeDigest(ChangeScopeDocument(change));
+}
+
+export function ChangeApprovalScopeFor(change: ChangeRecord): ApprovalScope {
   return {
     actionKind: CHANGE_AUTHORIZATION_ACTION,
     scopeDigest: change.scopeDigest,
+    scopeDocument: ChangeScopeDocument(change),
     targetRefs: [change.changeId],
   };
 }
@@ -375,7 +375,7 @@ export function AuthorizeCodeChange(
     });
   }
 
-  const target = ChangeApprovalTargetFor(change);
+  const target = ChangeApprovalScopeFor(change);
   const approval = CheckApprovalValidity(mission, input.approvalId, target.actionKind, target.scopeDigest, target.targetRefs, clock);
   if (!approval.ok) {
     return approval;

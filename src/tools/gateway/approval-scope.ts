@@ -1,4 +1,4 @@
-import { ComputeScopeDigest, Ok, type CanonicalValue, type Digest, type Result, type TaskId } from "../../state/index.ts";
+import { ComputeScopeDigest, Ok, type ApprovalScope, type CanonicalValue, type Result, type TaskId } from "../../state/index.ts";
 
 export interface ToolApprovalScopeInput {
   readonly actionKind: string;
@@ -11,14 +11,8 @@ export interface ToolApprovalScopeInput {
   readonly targetUrls: readonly string[];
 }
 
-export interface ToolApprovalScope {
-  readonly actionKind: string;
-  readonly scopeDigest: Digest;
-  readonly targetRefs: readonly string[];
-}
-
-export function ComputeToolApprovalScope(input: ToolApprovalScopeInput): Result<ToolApprovalScope> {
-  const digest = ComputeScopeDigest({
+export function ComputeToolApprovalScope(input: ToolApprovalScopeInput): Result<ApprovalScope> {
+  const scopeDocument: CanonicalValue = {
     actionKind: input.actionKind,
     args: input.args,
     readPaths: Sorted(input.readPaths),
@@ -26,11 +20,12 @@ export function ComputeToolApprovalScope(input: ToolApprovalScopeInput): Result<
     taskId: input.taskId,
     tool: `${input.toolName}@${input.toolVersion}`,
     writePaths: Sorted(input.writePaths),
-  });
+  };
+  const digest = ComputeScopeDigest(scopeDocument);
   if (!digest.ok) {
     return digest;
   }
-  return Ok({ actionKind: input.actionKind, scopeDigest: digest.value, targetRefs: [input.taskId] });
+  return Ok({ actionKind: input.actionKind, scopeDigest: digest.value, scopeDocument, targetRefs: [input.taskId] });
 }
 
 function Sorted(values: readonly string[]): readonly string[] {

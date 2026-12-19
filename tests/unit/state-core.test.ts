@@ -315,6 +315,7 @@ describe("Mission lifecycle, fencing, approvals, external operations, and change
         requestedBy: AGENT_ACTOR,
         actionKind: scope.value.actionKind,
         scopeDigest: scope.value.scopeDigest,
+        scopeDocument: scope.value.scopeDocument,
         targetRefs: scope.value.targetRefs,
         rationale: "Narrow scope to t1",
         blocking: true,

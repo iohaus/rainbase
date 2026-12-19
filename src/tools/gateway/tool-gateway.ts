@@ -12,6 +12,7 @@ import {
   SHA256Hex,
   type Actor,
   type ApprovalId,
+  type ApprovalScope,
   type AttemptId,
   type CanonicalValue,
   type Digest,
@@ -24,7 +25,7 @@ import {
   type RunPolicy,
   type TaskId,
 } from "../../state/index.ts";
-import { ComputeToolApprovalScope, type ToolApprovalScope } from "./approval-scope.ts";
+import { ComputeToolApprovalScope } from "./approval-scope.ts";
 import { ValidatePathWithinScope, ValidateUrlWithinOrigins } from "./scope-checks.ts";
 
 export type ToolCapability =
@@ -243,7 +244,7 @@ export class ToolGateway {
       return this.AuditDenial(request, targets.error);
     }
 
-    let approval: { readonly approvalId: ApprovalId; readonly scope: ToolApprovalScope } | undefined;
+    let approval: { readonly approvalId: ApprovalId; readonly scope: ApprovalScope } | undefined;
     if (tool.requiresApproval) {
       if (request.approvalId === undefined || request.approvalId === null) {
         return this.AuditDenial(
@@ -296,7 +297,16 @@ export class ToolGateway {
         idempotencyKey: operationKey,
         appliesOnce: tool.mutatesExternalState && tool.reappliesSafely !== true,
         requestArgs: request.args,
-        ...(approval === undefined ? {} : { approval: { approvalId: approval.approvalId, ...approval.scope } }),
+        ...(approval === undefined
+          ? {}
+          : {
+              approval: {
+                approvalId: approval.approvalId,
+                actionKind: approval.scope.actionKind,
+                scopeDigest: approval.scope.scopeDigest,
+                targetRefs: approval.scope.targetRefs,
+              },
+            }),
       },
       request.actor,
     );
@@ -406,7 +416,7 @@ export class ToolGateway {
     });
   }
 
-  ApprovalScopeFor(request: ToolScopeRequest): Result<ToolApprovalScope> {
+  ApprovalScopeFor(request: ToolScopeRequest): Result<ApprovalScope> {
     const tool = this.tools.get(request.toolName);
     if (tool === undefined) {
       return Err(MakeError("authorization_violation", "UNKNOWN_TOOL", `Tool ${request.toolName} is not registered`));
@@ -514,7 +524,7 @@ function ResolveTargets(request: ToolScopeRequest, taskPolicy: TaskToolPolicy, r
   return Ok({ readPaths, writePaths, targetUrls });
 }
 
-function ScopeOf(tool: ToolRegistration, request: ToolScopeRequest, targets: ResolvedTargets): Result<ToolApprovalScope> {
+function ScopeOf(tool: ToolRegistration, request: ToolScopeRequest, targets: ResolvedTargets): Result<ApprovalScope> {
   return ComputeToolApprovalScope({
     actionKind: tool.approvalActionKind ?? tool.name,
     toolName: tool.name,

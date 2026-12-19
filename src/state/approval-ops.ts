@@ -1,5 +1,5 @@
 import { CheckTaskBudgetWithinPolicy, ValidatePolicy } from "./budgets.ts";
-import { ComputeScopeDigest, type CanonicalValue } from "./canonical.ts";
+import { Canonicalize, ComputeScopeDigest, SHA256Hex, type CanonicalValue } from "./canonical.ts";
 import type { ClockReading } from "./clock.ts";
 import { AppendMissionEvent, BuildMissionEvent, type MissionChange } from "./event-builder.ts";
 import {
@@ -17,6 +17,7 @@ import type {
   Actor,
   ApprovalConsumption,
   ApprovalRecord,
+  ApprovalScope,
   ApprovalRequest,
   ApprovalRevocation,
   DecisionValue,
@@ -27,11 +28,22 @@ import type {
 import { TERMINAL_TASK_STATUSES } from "./types.ts";
 
 export const MISSION_REVISION_ACTION = "mission_revision";
+export const MAX_APPROVAL_DOCUMENT_BYTES = 65_536;
 
-export interface ApprovalScope {
-  readonly actionKind: string;
-  readonly scopeDigest: Digest;
-  readonly targetRefs: readonly string[];
+export function CheckApprovalDocument(scopeDocument: CanonicalValue, scopeDigest: Digest): Result<void> {
+  const serialized = Canonicalize(scopeDocument);
+  if (!serialized.ok) {
+    return serialized;
+  }
+  if (Buffer.byteLength(serialized.value, "utf8") > MAX_APPROVAL_DOCUMENT_BYTES) {
+    return Err(
+      MakeError("resource_limit", "APPROVAL_DOCUMENT_TOO_LARGE", `An approval scope document is at most ${String(MAX_APPROVAL_DOCUMENT_BYTES)} bytes`),
+    );
+  }
+  if (SHA256Hex(serialized.value) !== scopeDigest) {
+    return Err(MakeError("integrity_failure", "APPROVAL_DOCUMENT_MISMATCH", "Approval scope document does not hash to the scope digest"));
+  }
+  return Ok(undefined);
 }
 
 export function CheckApprovalValidity(
@@ -98,6 +110,10 @@ export function OpenApprovalRequest(
   }
   if (mission.approvalRequests[request.requestId] !== undefined) {
     return Err(MakeError("invalid_input", "DUPLICATE_APPROVAL_REQUEST", `Request ${request.requestId} already exists`));
+  }
+  const document = CheckApprovalDocument(request.scopeDocument, request.scopeDigest);
+  if (!document.ok) {
+    return document;
   }
   const nextMission: Mission = {
     ...mission,
@@ -296,11 +312,12 @@ export function RevisionApprovalScopeFor(revision: MissionRevision, policy: RunP
     revisionId: revision.revisionId,
     targetRule: revision.targetRule,
   };
-  const digest = ComputeScopeDigest({ policy: canonicalPolicy, revision: canonicalRevision });
+  const scopeDocument: CanonicalValue = { policy: canonicalPolicy, revision: canonicalRevision };
+  const digest = ComputeScopeDigest(scopeDocument);
   if (!digest.ok) {
     return digest;
   }
-  return Ok({ actionKind: MISSION_REVISION_ACTION, scopeDigest: digest.value, targetRefs: [revision.revisionId] });
+  return Ok({ actionKind: MISSION_REVISION_ACTION, scopeDigest: digest.value, scopeDocument, targetRefs: [revision.revisionId] });
 }
 
 function Sorted(values: readonly string[]): readonly string[] {

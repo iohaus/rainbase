@@ -1,3 +1,4 @@
+import { CheckApprovalDocument } from "./approval-ops.ts";
 import { EvaluateReviewEligibility } from "./change-ops.ts";
 import {
   ActivePolicy,
@@ -108,6 +109,16 @@ export function ValidateMissionConsistency(mission: Mission): readonly Consisten
       violations.push({
         rule: "verification_artifact_not_durable",
         message: `verification ${verification.verificationId} references a non-durable output artifact`,
+      });
+    }
+  }
+
+  const requests = Object.values(mission.approvalRequests).sort((left, right) => left.requestId.localeCompare(right.requestId));
+  for (const request of requests) {
+    if (!CheckApprovalDocument(request.scopeDocument, request.scopeDigest).ok) {
+      violations.push({
+        rule: "approval_document_mismatch",
+        message: `approval request ${request.requestId} has a scope document that does not match its digest or limits`,
       });
     }
   }

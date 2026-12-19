@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AsApprovalRequestId,
   AsArtifactId,
   AsAttemptId,
   AsMissionRevisionId,
@@ -116,6 +117,26 @@ describe("Mission consistency checks", () => {
       ["undefined_required_property", With(base, "revisions", { ...base.revisions, [base.currentRevisionId]: { ...revision, requiredPropertyIds: [AsPropertyId("p-ghost")] } })],
       ["attempt_revision_mismatch", With(base, "attempts", { ...base.attempts, a3: { ...Present(base.attempts["a3"]), createdInRevision: AsMissionRevisionId("rev-old") } })],
       ["artifact_revision_mismatch", With(base, "artifacts", { ...base.artifacts, "x-t2": { ...Present(base.artifacts["x-t2"]), createdInRevision: AsMissionRevisionId("rev-old") } })],
+      [
+        "approval_document_mismatch",
+        With(base, "approvalRequests", {
+          "req-x": {
+            requestId: AsApprovalRequestId("req-x"),
+            missionId: base.missionId,
+            revisionId: base.currentRevisionId,
+            requestedBy: COORDINATOR,
+            actionKind: "mission_revision",
+            scopeDigest: SHA256Hex("what the human was told"),
+            scopeDocument: { revision: "something else" },
+            targetRefs: ["rev-2"],
+            rationale: "tampered",
+            blocking: false,
+            singleUse: true,
+            createdAtUtc: "2026-12-19T10:00:00.000Z",
+            expiresAtUtc: null,
+          },
+        }),
+      ],
       ["duplicate_unsettled_operation_key", With(base, "externalOperations", { "op-a": Operation("op-a", "requested"), "op-b": Operation("op-b", "unknown") })],
     ];
     for (const [rule, corrupted] of cases) {

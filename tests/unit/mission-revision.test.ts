@@ -7,11 +7,15 @@ import {
   AsApprovalRequestId,
   AsMissionRevisionId,
   AsPolicyId,
+  Canonicalize,
+  MAX_APPROVAL_DOCUMENT_BYTES,
   OpenApprovalRequest,
   RecordHumanDecision,
   RevisionApprovalScopeFor,
   SHA256Hex,
   ValidateMissionConsistency,
+  type CanonicalValue,
+  type Digest,
   type Mission,
   type MissionRevision,
   type RunPolicy,
@@ -57,6 +61,7 @@ function Approved(mission: Mission, revision: MissionRevision, policy: RunPolicy
         requestedBy: COORDINATOR,
         actionKind: scope.value.actionKind,
         scopeDigest: scope.value.scopeDigest,
+        scopeDocument: scope.value.scopeDocument,
         targetRefs: scope.value.targetRefs,
         rationale: "Narrow scope",
         blocking: true,
@@ -148,5 +153,57 @@ describe("Mission revision authority", () => {
     const replay = Revision(revised, { revisionId: AsMissionRevisionId("rev-3"), parentRevisionId: revised.currentRevisionId });
     expect(Code(ApplyMissionRevision(revised, { nextRevision: replay, approvalId: APPROVAL }, HUMAN, At(70)))).toBe("APPROVAL_REVISION_MISMATCH");
     expect(revised.approvalConsumptions).toHaveLength(1);
+  });
+});
+
+describe("Approval request documents", () => {
+  function Open(mission: Mission, scopeDocument: CanonicalValue, scopeDigest: Digest) {
+    return OpenApprovalRequest(
+      mission,
+      {
+        requestId: AsApprovalRequestId("req-doc"),
+        missionId: mission.missionId,
+        revisionId: mission.currentRevisionId,
+        requestedBy: COORDINATOR,
+        actionKind: "mission_revision",
+        scopeDigest,
+        scopeDocument,
+        targetRefs: ["rev-2"],
+        rationale: "Narrow scope",
+        blocking: true,
+        singleUse: true,
+        createdAtUtc: "2026-12-19T10:04:00.000Z",
+        expiresAtUtc: null,
+      },
+      COORDINATOR,
+      At(40),
+    );
+  }
+
+  it("stores the exact content a decision covers, readable without the digest", () => {
+    const mission = Launched();
+    const policy = TighterPolicy(mission);
+    const scope = RevisionApprovalScopeFor(Revision(mission, { policyId: policy.policyId }), policy);
+    if (!scope.ok) throw new Error(scope.error.message);
+    const opened = Apply(Open(mission, scope.value.scopeDocument, scope.value.scopeDigest));
+    const stored = opened.approvalRequests["req-doc"]?.scopeDocument;
+    expect(stored).toEqual(scope.value.scopeDocument);
+    expect(stored).toMatchObject({
+      revision: { objective: "Narrow the mission to the first task", requiredTaskIds: ["t1"], parentRevisionId: "rev-1" },
+      policy: { policyId: "pol-2", tokenBudget: policy.tokenBudget },
+    });
+    expect(ValidateMissionConsistency(opened)).toEqual([]);
+  });
+
+  it("refuses a request whose document does not hash to its digest, or exceeds the size limit", () => {
+    const mission = Launched();
+    const policy = TighterPolicy(mission);
+    const scope = RevisionApprovalScopeFor(Revision(mission, { policyId: policy.policyId }), policy);
+    if (!scope.ok) throw new Error(scope.error.message);
+    expect(Code(Open(mission, { revision: "only narrows the objective" }, scope.value.scopeDigest))).toBe("APPROVAL_DOCUMENT_MISMATCH");
+    const oversized: CanonicalValue = { note: "x".repeat(MAX_APPROVAL_DOCUMENT_BYTES) };
+    const serialized = Canonicalize(oversized);
+    if (!serialized.ok) throw new Error(serialized.error.message);
+    expect(Code(Open(mission, oversized, SHA256Hex(serialized.value)))).toBe("APPROVAL_DOCUMENT_TOO_LARGE");
   });
 });

@@ -416,6 +416,13 @@ export interface ExternalOperationRecord {
   readonly note: string | null;
 }
 
+export interface ApprovalScope {
+  readonly actionKind: string;
+  readonly scopeDigest: Digest;
+  readonly scopeDocument: CanonicalValue;
+  readonly targetRefs: readonly string[];
+}
+
 export interface ApprovalRequest {
   readonly requestId: ApprovalRequestId;
   readonly missionId: MissionId;
@@ -423,6 +430,7 @@ export interface ApprovalRequest {
   readonly requestedBy: Actor;
   readonly actionKind: string;
   readonly scopeDigest: Digest;
+  readonly scopeDocument: CanonicalValue;
   readonly targetRefs: readonly string[];
   readonly rationale: string;
   readonly blocking: boolean;

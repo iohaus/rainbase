@@ -2,7 +2,17 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { MissionLedger } from "../../src/persistence/ledger/mission-ledger.ts";
-import { AsMissionId, BuildMissionEvent, InitializeMission, type Mission } from "../../src/state/index.ts";
+import {
+  AsApprovalRequestId,
+  AsMissionId,
+  BuildMissionEvent,
+  Canonicalize,
+  InitializeMission,
+  OpenApprovalRequest,
+  SHA256Hex,
+  type CanonicalValue,
+  type Mission,
+} from "../../src/state/index.ts";
 import { Apply, At, COORDINATOR, HUMAN, Launched, RunTask } from "../support/pure-mission.ts";
 import { RECOVERY_MISSION_ID, RecoveryMissionInput, T1 } from "../support/recovery-fixtures.ts";
 import { ScopeOf, type TestScope } from "../support/test-scope.ts";
@@ -82,6 +92,49 @@ describe.concurrent("Ledger integrity", () => {
     expect(!badStatus.ok && badStatus.error.code).toBe("CORRUPT_MISSION_STATUS");
     db.close();
     expect(ledger.LoadMission(AsMissionId("m-unknown")).ok).toBe(false);
+  });
+
+  it("keeps an approval request's scope document across reload and refuses to load one altered afterwards", (context) => {
+    const { dir, ledger, mission } = Seeded(ScopeOf(context));
+    const document: CanonicalValue = { revision: { objective: "Narrow scope", requiredTaskIds: ["t1"] } };
+    const serialized = Canonicalize(document);
+    if (!serialized.ok) throw new Error(serialized.error.message);
+    const requested = Apply(
+      OpenApprovalRequest(
+        mission,
+        {
+          requestId: AsApprovalRequestId("req-1"),
+          missionId: mission.missionId,
+          revisionId: mission.currentRevisionId,
+          requestedBy: COORDINATOR,
+          actionKind: "mission_revision",
+          scopeDigest: SHA256Hex(serialized.value),
+          scopeDocument: document,
+          targetRefs: ["rev-2"],
+          rationale: "Narrow scope",
+          blocking: false,
+          singleUse: true,
+          createdAtUtc: "2026-12-19T10:00:00.000Z",
+          expiresAtUtc: null,
+        },
+        COORDINATOR,
+        At(100),
+      ),
+    );
+    Persist(ledger, requested);
+    const reloaded = ledger.LoadMission(RECOVERY_MISSION_ID);
+    expect(reloaded.ok && reloaded.value.approvalRequests["req-1"]?.scopeDocument).toEqual(document);
+
+    const db = new DatabaseSync(join(dir, "rainbase.sqlite"));
+    const row = db.prepare("SELECT payload_json FROM approval_requests WHERE request_id = ?").get("req-1") as { payload_json: string };
+    const stored = JSON.parse(row.payload_json) as Record<string, unknown>;
+    db.prepare("UPDATE approval_requests SET payload_json = ? WHERE request_id = ?").run(
+      JSON.stringify({ ...stored, scopeDocument: { revision: { objective: "Widen scope", requiredTaskIds: ["t1", "t2"] } } }),
+      "req-1",
+    );
+    db.close();
+    const tampered = ledger.LoadMission(RECOVERY_MISSION_ID);
+    expect(!tampered.ok && tampered.error.code).toBe("PERSISTED_CONSISTENCY_VIOLATION");
   });
 
   it("reports rows that violate foreign keys and refuses work once closed", (context) => {
